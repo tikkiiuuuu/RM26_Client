@@ -5651,7 +5651,7 @@ void MainWindow::resetKeyboardMouseControlState(bool sendNeutral) {
 
 // ============================================================================
 // 前哨站状态 -> CustomControl (0x0311) 转发给机器人
-// CustomControl 载荷（10 字节，不超过协议规定的 30 字节上限）：
+// CustomControl 载荷（10 字节，不超过 2027 协议的 60 字节上限）：
 //   字节 0：    command_type（0x01 = outpost_status）
 //   字节 1：    enemy_team（0=RED，1=BLUE）
 //   字节 2-3：  outpost_hp（uint16，大端序）
@@ -5754,10 +5754,15 @@ void MainWindow::startCustomControllerLink() {
   if (config.isCustomControllerSerialEnabled()) {
     const QString portName = config.getCustomControllerSerialPort();
     const int baudRate = config.getCustomControllerBaudRate();
-    if (m_customControllerReceiver->startSerial(portName, baudRate)) {
-      qInfo().noquote() << QStringLiteral("[controller-link] serial %1 @ %2 8N1")
-                               .arg(portName)
-                               .arg(baudRate);
+    // 设备名为空时自动枚举：现场热插拔后编号会变，硬编码设备名容易失配。
+    const bool started = portName.trimmed().isEmpty()
+                             ? m_customControllerReceiver->startSerialAuto(baudRate)
+                             : m_customControllerReceiver->startSerial(portName, baudRate);
+    if (started) {
+      qInfo().noquote()
+          << QStringLiteral("[controller-link] serial %1 @ %2 8N1")
+                 .arg(m_customControllerReceiver->endpointDescription())
+                 .arg(baudRate);
       return;
     }
     // 串口打开失败时按配置回落到 UDP 兼容路径，便于现场快速切换。
@@ -5814,8 +5819,30 @@ void MainWindow::onCustomControllerPayload(const QByteArray &payload) {
     return;
   }
 
-  // 原始 30 字节控制段经 MQTT CustomControl (0x0302) 上行给机器人；
+  // 协议规定 0x0302 上行频率上限 30 Hz。控制器按 34 ms 周期发送（约 29 Hz），
+  // 但如果串口粘包后一次解出多帧，或用户改了控制器 TX_PERIOD，这里必须兜底限频。
+  constexpr qint64 kMinForwardIntervalMs = 1000 / RM::kCustomControllerMaxForwardHz;
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (m_lastControllerForwardMs >= 0 &&
+      nowMs - m_lastControllerForwardMs < kMinForwardIntervalMs) {
+    ++m_controllerForwardDropped;
+    return;
+  }
+  m_lastControllerForwardMs = nowMs;
+
+  // 原始 30 字节控制段经 MQTT CustomControl (0x0311) 上行给机器人；
   // 机器人端自行解释字段，客户端不改变字节布局。
+  // 2027：官方上行上限从 30 字节提升到 60 字节，因此这条私有链路还有余量，
+  // 后续若控制器扩展控制段（如增加关节目标），无需再拆包。
+  static constexpr int kCustomControlMaxBytes = 60;
+  if (payload.size() > kCustomControlMaxBytes) {
+    qWarning().noquote()
+        << QStringLiteral("[controller-link] 控制段 %1 字节超过 CustomControl "
+                          "上限 %2，已丢弃")
+               .arg(payload.size())
+               .arg(kCustomControlMaxBytes);
+    return;
+  }
   m_networkManager->sendData(payload, QHostAddress::LocalHost, 0);
 }
 

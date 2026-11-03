@@ -325,6 +325,40 @@ private slots:
     QVERIFY(!receiver.isLinkAlive());
   }
 
+  /// 自动发现不应崩溃，且在没有匹配端口时给出可读错误而不是静默失败。
+  void serialAutoDiscoveryReportsOrConnects() {
+    RM::CustomControllerReceiver receiver;
+    QSignalSpy errorSpy(&receiver, &RM::CustomControllerReceiver::errorOccurred);
+
+    const bool connected = receiver.startSerialAuto();
+    // 端口列表与描述只用于诊断，任何环境下都应可枚举。
+    const QStringList ports = RM::CustomControllerReceiver::availableSerialPorts();
+    Q_UNUSED(ports);
+
+    if (connected) {
+      QVERIFY(receiver.isListening());
+      QCOMPARE(receiver.transport(),
+               RM::CustomControllerReceiver::Transport::Serial);
+      QVERIFY(!receiver.endpointDescription().isEmpty());
+      receiver.stop();
+    } else {
+      // 没有可用串口时必须有明确错误，便于区分"没插转换器"与"权限问题"。
+      QCOMPARE(errorSpy.count(), 1);
+      QVERIFY(!receiver.lastError().isEmpty());
+      QVERIFY(!receiver.isListening());
+    }
+  }
+
+  /// 协议上限是 30 Hz；限频常量必须与 34 ms 发送周期相容。
+  void forwardRateLimitMatchesProtocolAndControllerPeriod() {
+    // 1000 / 30 = 33 ms，控制器每 34 ms 发一帧，正常情况不应被丢弃。
+    const int minIntervalMs = 1000 / RM::kCustomControllerMaxForwardHz;
+    QCOMPARE(RM::kCustomControllerMaxForwardHz, 30);
+    QVERIFY2(minIntervalMs <= 34,
+             "限频间隔必须不大于控制器发送周期，否则会丢真帧");
+    QVERIFY(minIntervalMs >= 33);
+  }
+
   // --- 接收器：真实串口路径（需要一对虚拟串口，未提供时跳过） ---
   //
   // 用法（模拟 RS232-USB 链路）：

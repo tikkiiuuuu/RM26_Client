@@ -4,10 +4,22 @@
 // SPDX-License-Identifier: MIT
 /**
  * @file CustomControllerLinkPolicy.h
- * @brief 自定义控制器链路（0x0302）帧扫描与解析策略
+ * @brief 自定义控制器 ↔ 自定义终端内部链路帧扫描与解析策略
  * @details
- * 自定义控制器把按键、编码器和达妙电机角度打包成 30 字节控制段，并按裁判系统
- * 帧格式发送：
+ * 【协议定位】
+ * 官方协议 2026 把这个 30 字节控制段定义为命令码 0x0302（自定义控制器→机器人）。
+ * **2027 协议已删除整条自定义控制器链路**（0x0302 / 0x0306 / 0x0309 全部退场），
+ * 官方不再定义该命令码。
+ *
+ * 从 2027 起，这条链路降级为**队内私有协议**：
+ *
+ *   自定义控制器（达妙 H7）──RS232-USB──→ 自定义终端（本客户端）
+ *
+ * 它不再经过赛事引擎，也不受官方 30 Hz / 30 字节约束；本仓库继续沿用
+ * 2026 的帧格式与 0x0302 命令码，只是因为两端固件已按该格式实现，
+ * 并非因为官方仍要求这样发。后续可自由扩展（例如在 30 字节之后追加字段）。
+ *
+ * 帧格式（沿用 2026，与控制器发送端字节级一致）：
  *
  *   SOF(0xA5) | data_length(2, 小端) | seq(1) | CRC8(1)
  *   | cmd_id(2, 小端) | data(30) | CRC16(2, 小端)
@@ -37,7 +49,9 @@ namespace RM {
 
 /// 帧起始字节，与控制器发送端一致。
 inline constexpr quint8 kCustomControllerFrameSof = 0xA5U;
-/// 自定义控制器命令码（协议中英：自定义控制器数据）。
+/// 队内私有协议的命令码。沿用 2026 的 0x0302 以兼容两端已实现的固件。
+/// 注意：2027 官方协议已删除自定义控制器链路（0x0302 / 0x0306 / 0x0309），
+/// 此值不再具备官方语义，仅为本队与控制器固件之间的约定。
 inline constexpr quint16 kCustomControllerCmdId = 0x0302U;
 /// 帧头长度：SOF(1) + data_length(2) + seq(1) + CRC8(1)。
 inline constexpr int kCustomControllerFrameHeaderBytes = 5;
@@ -45,8 +59,12 @@ inline constexpr int kCustomControllerFrameHeaderBytes = 5;
 inline constexpr int kCustomControllerCmdIdBytes = 2;
 /// 帧尾长度：CRC16(2)。
 inline constexpr int kCustomControllerFrameTailBytes = 2;
-/// 0x0302 控制段固定长度（字节）。
+/// 控制段固定长度（字节）。沿用 2026 布局；2027 起为队内私有，可自由扩展。
 inline constexpr int kCustomControllerControlDataBytes = 30;
+/// 上行频率参考值。2026 官方上限为 30 Hz；2027 起为私有链路，此值仅用于限频保护。
+inline constexpr int kCustomControllerMaxForwardHz = 30;
+/// 接收统计日志的输出间隔（毫秒）。仅在异常时按此间隔重复提示，正常链路另有节流。
+inline constexpr int kStatsLogIntervalMs = 5000;
 /// 单帧 data_length 上限；超过视为噪声并重新同步。
 inline constexpr int kCustomControllerMaxPayloadBytes = 300;
 /// 解析缓冲上限；超过后只保留尾部，避免损坏数据无限累积。

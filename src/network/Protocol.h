@@ -119,7 +119,9 @@ enum class CmdID : quint16 {
   RFID_STATUS = 0x0209,       // RFID状态 (5字节)
   DART_CLIENT_CMD = 0x020A,   // 飞镖客户端指令
 
-  RADAR_MARK_DATA = 0x020D,   // 雷达标记数据/哨兵与能量机关信息 (6字节)
+  RADAR_MARK_DATA = 0x020C,   // 雷达标记进度 (2字节)
+  // 2027 新增：雷达自主决策同步（1 → 8 字节，含装甲加固区）
+  RADAR_DECISION = 0x020E,
   MAP_INTERACTION = 0x0301,   // 小地图交互数据
   MAP_ROBOT_DATA = 0x0305,    // 选手端接收机器人数据 (24字节)
   ROBOT_CONTROL = 0x0401      // 机器人控制指令
@@ -150,28 +152,63 @@ struct game_result_t {
 
 /**
  * @struct game_robot_HP_t
- * @brief 0x0003 机器人血量数据 (官方表1-7)
- * @details 数据长度: 16字节, 频率: 3Hz, 只发送己方血量
+ * @brief 0x0003 机器人血量数据 (官方表 1-7)
+ * @details 数据长度: 2027 起 24 字节（2026 为 20 字节）, 频率: 3Hz
+ *          2027 变更：
+ *          - 偏移 0-1 语义由「1 号英雄」改为「1 号重装」（原英雄与工程合并）
+ *          - 偏移 2-3 原「2 号工程血量」变为保留位
+ *          - 偏移 12-13 由「己方前哨站」改为地图固定位置的「R 前哨」
+ *          - 偏移 16-17 由「对方前哨站」改为地图固定位置的「B 前哨」
+ *          - 新增偏移 20-23 双方累计控制度（2027 胜负第二优先级）
  */
 struct game_robot_HP_t {
-  quint16 ally_1_robot_HP; // 己方1号英雄
-  quint16 ally_2_robot_HP; // 己方2号工程
-  quint16 ally_3_robot_HP; // 己方3号步兵
-  quint16 ally_4_robot_HP; // 己方4号步兵
-  quint16 reserved;        // 保留位
-  quint16 ally_7_robot_HP; // 己方7号哨兵
-  quint16 ally_outpost_HP; // 己方前哨站
-  quint16 ally_base_HP;    // 己方基地
+  quint16 ally_1_robot_HP;      // 己方1号重装（原英雄）
+  quint16 reserved;             // 保留位（2026: 己方2号工程血量）
+  quint16 ally_3_robot_HP;      // 己方3号步兵
+  quint16 ally_4_robot_HP;      // 己方4号步兵
+  qint16 damage_difference;     // 双方总伤害差
+  quint16 ally_7_robot_HP;      // 己方7号哨兵
+  quint16 outpost_R_HP;         // R 前哨血量（地图固定位置）
+  quint16 ally_base_HP;         // 己方基地
+  quint16 outpost_B_HP;         // B 前哨血量（地图固定位置）
+  quint16 enemy_base_HP;        // 对方基地
+  quint16 ally_control_degree;  // 2027 新增：己方累计控制度
+  quint16 enemy_control_degree; // 2027 新增：对方累计控制度
 };
+
+/// 2027 的 0x0003 固定为 24 字节，长度不符时不应按偏移硬读。
+static_assert(sizeof(game_robot_HP_t) == 24,
+              "2027 的 0x0003 机器人血量数据必须为 24 字节");
 
 /**
  * @struct event_data_t
- * @brief 0x0101 场地事件数据 (官方表1-8)
- * @details 数据长度: 4字节
+ * @brief 0x0101 场地事件数据 (官方表 1-8)
+ * @details 数据长度: 2027 起 8 字节（2026 为 4 字节）
+ *
+ * 2027 位定义全部重做，且存在**哨兵值约定**，不能直接按枚举解释：
+ * - 增益点激活状态：仅在己方控制该阵地时发送，否则发送 4（无数据）
+ * - 2-bit 字段未控制时发送 3
+ *
+ * event_data（偏移 0-3）：
+ *   bit0 己方补给区激活 / bit1-2 己方小能量机关 / bit3-4 己方大能量机关
+ *   bit5-7 R 堡垒增益点 / bit8-10 B 堡垒增益点
+ *   bit11-13 R 基地增益点 / bit14-16 B 基地增益点 / bit17 己方制高点
+ *   bit18-19 R 中央高地 / bit20-21 B 中央高地
+ *   bit22-24 R 前哨增益点 / bit25-27 B 前哨增益点
+ *   bit28-29 R 前哨阵地控制 / bit30-31 B 前哨阵地控制
+ *
+ * event_data_2（偏移 4-7，2027 全新）：
+ *   bit0-1 R 基地阵地控制 / bit2-3 B 基地阵地控制
+ *   bit4-12 对方飞镖最后击中时间（秒）/ bit13-15 击中的具体目标
+ *   bit16-27 RMUL 高地/中央控制区
  */
 struct event_data_t {
-  quint32 event_data;
+  quint32 event_data;   // 2027: 位定义全部重做
+  quint32 event_data_2; // 2027 新增
 };
+
+static_assert(sizeof(event_data_t) == 8,
+              "2027 的 0x0101 场地事件数据必须为 8 字节");
 
 /**
  * @struct referee_warning_t
@@ -206,13 +243,27 @@ struct robot_status_t {
 
 /**
  * @struct hurt_data_t
- * @brief 0x0206 伤害状态数据 (官方表1-13)
- * @details 数据长度: 1字节
+ * @brief 0x0206 伤害状态数据 (官方表 1-13)
+ * @details 数据长度: 2027 起 7 字节（2026 仅 1 字节）
+ *
+ * 2027 扣血原因枚举变化：
+ * - 值 1 拆分为「装甲模块离线」（值 1）与「超级电容管理模块离线」（值 2）
+ * - 值 5 仍为「装甲模块受到撞击」
+ *
+ * 命中位置坐标系：以装甲模块检测面的左下角为原点，沿检测面向右为 x 正方向、
+ * 向上为 y 正方向。**这是每个装甲模块各自的局部坐标**，不是全局坐标；
+ * 要用于受击方向判断，需结合装甲 ID 与机器人朝向做转换。
  */
 struct hurt_data_t {
-    quint8 armor_id : 4;  // 当hurt_type=0时，表示装甲板ID(0-4)
-    quint8 hurt_type : 4; // 0:装甲板, 1:模块掉线, 2:超射速, 3:超热量, 4:超功率, 5:撞击
+  quint8 armor_id : 4;           // 装甲模块或测速模块 ID
+  quint8 HP_deduction_reason : 4; // 扣血原因（2027 枚举有变）
+  quint16 hit_sequence;          // 2027 新增：命中事件序号，每发命中递增
+  qint16 hit_position_x;         // 2027 新增：命中位置 x（mm，局部坐标）
+  qint16 hit_position_y;         // 2027 新增：命中位置 y（mm，局部坐标）
 };
+
+static_assert(sizeof(hurt_data_t) == 7,
+              "2027 的 0x0206 伤害状态数据必须为 7 字节");
 
 /**
  * @struct power_heat_data_t
@@ -241,31 +292,64 @@ struct robot_pos_t {
 
 /**
  * @struct buff_t
- * @brief 0x0204 增益数据 (官方表1-14)
- * @details 数据长度: 8字节
+ * @brief 0x0204 增益数据 (官方表 1-14)
+ * @details 数据长度: 2027 起 7 字节（2026 为 8 字节）
+ *          2027 删除了偏移 6 的「机器人剩余能量值反馈」字段（底盘能量体系取消）。
+ *          回血增益不为整数时四舍五入。
  */
 struct buff_t {
-  quint8 recovery_buff;
-  quint16 cooling_buff;
-  quint8 defence_buff;
-  quint8 vulnerability_buff;
-  quint16 attack_buff;
-  quint8 remaining_energy;
+  quint8 recovery_buff;      // 回血增益 %
+  quint16 cooling_buff;      // 热量冷却增益（直接值 x/s）
+  quint8 defence_buff;       // 防御增益 %
+  quint8 vulnerability_buff; // 负防御增益 %
+  quint16 attack_buff;       // 攻击增益 %
+  // 2027：remaining_energy 已删除（底盘能量体系取消）
 };
+
+static_assert(sizeof(buff_t) == 7,
+              "2027 的 0x0204 增益数据必须为 7 字节");
 
 
 /**
  * @struct radar_mark_data_t
- * @brief 0x020D 雷达标记/哨兵与能量机关信息 (官方表1-22)
+ * @brief 0x020D 雷达标记/哨兵与能量机关信息 (官方表 1-22)
  * @details 数据长度: 6字节
+ *          2027：位定义缩水，空中机器人相关标记（位 4/10/12/13/14/15）全部改为保留位，
+ *                配合 AirSupport 机制取消。对方/己方 1 号由英雄改为重装，2 号工程为保留位。
  */
 struct radar_mark_data_t {
-  quint8 mark_hero_progress;
-  quint8 mark_engineer_progress;
+  quint8 mark_hero_progress;       // 2027: 对方 1 号重装易伤进度
+  quint8 mark_engineer_progress;   // 2027: 保留位（原对方 2 号工程）
   quint8 mark_standard_3_progress;
   quint8 mark_standard_4_progress;
   quint16 info; // 第 12—13 位为哨兵姿态，第 14 位表示能量机关能否激活。
 };
+
+/**
+ * @struct radar_decision_t
+ * @brief 0x020E 雷达自主决策同步 (官方表 1-23)
+ * @details 数据长度: 2027 起 8 字节（2026 仅 1 字节 radar_info）
+ *
+ * 2027 新增装甲加固机制：雷达可为全队装甲统一选择加固区域，
+ * 加固区弹丸伤害 ×0.5，其余区域 ×1.5，是双刃剑。
+ *
+ * radar_info_2（偏移 1）：
+ *   bit0   当前是否存在生效中的装甲加固区域
+ *   bit1-3 雷达当前剩余装甲加固机会数
+ *
+ * 加固区坐标系：以对方自定义装甲模块检测面的左下角为原点，
+ * 沿检测面向右为 x 正方向、向上为 y 正方向。
+ */
+struct radar_decision_t {
+  quint8 radar_info;          // 2027: bit5 后无定义（2026 的 bit6-7 保留位移除）
+  quint8 radar_info_2;        // 2027 新增
+  quint16 fortify_center_x;   // 2027 新增：加固圆心 x（mm）
+  quint16 fortify_center_y;   // 2027 新增：加固圆心 y（mm）
+  quint16 fortify_radius;     // 2027 新增：加固半径（mm，0 为暂无情报）
+};
+
+static_assert(sizeof(radar_decision_t) == 8,
+              "2027 的 0x020E 雷达自主决策数据必须为 8 字节");
 
 /**
  * @struct shoot_data_t
@@ -293,51 +377,74 @@ struct projectile_allowance_t {
 
 /**
  * @struct rfid_status_t
- * @brief 0x0209 RFID状态 (官方表1-18)
- * @details 数据长度: 5字节
+ * @brief 0x0209 RFID 模块状态 (官方表 1-18)
+ * @details 数据长度: 2027 起 6 字节（2026 为 5 字节）
+ *
+ *  第二个字段从 uint8_t 扩为 uint16_t：
+ *  - 2026 用 8 bit 装「对方隧道 6 个增益点」
+ *  - 2027 扩到 16 bit 装 9 个增益点
+ *  **若仍用 quint8，第 5 字节会被静默丢弃**，对方隧道数据全部丢失。
+ *
+ * rfid_status_2（偏移 4-5）位定义：
+ *   bit0-2 对方地形跨越增益点（隧道，靠近对方公路一侧 下/中/上）
+ *   bit3-5 隧道增益点（靠近中央高地，对方梯形高地侧 低/中/高）
+ *   bit6-8 隧道增益点（远离中央高地，距对方梯形高地 远/中/近）
  */
 struct rfid_status_t {
-  quint32 rfid_status;
-  quint8 rfid_status_2;
+  quint32 rfid_status;     // 2027: 位映射整体重做
+  quint16 rfid_status_2;   // 2027: uint8 → uint16，否则丢字节
 };
+
+static_assert(sizeof(rfid_status_t) == 6,
+              "2027 的 0x0209 RFID 状态必须为 6 字节");
 
 /**
  * @struct ground_robot_position_t
- * @brief 0x020B 己方地面机器人位置 (官方表1-20)
- * @details 数据长度: 40字节
+ * @brief 0x020B 己方地面机器人位置 (官方表 1-20)
+ * @details 数据长度: 40字节（2027 不变，但字段语义重排）
+ *          0-7   重装 x/y（原英雄）
+ *          8-15  保留位 ×2（原工程 x/y，2027 ID 2 已合并入重装）
+ *          16-31 3/4 号步兵 x/y（不变）
+ *          32-39 保留位 ×4（原空中 x/y + 2 保留，2027 空中不再上报坐标）
  */
 struct ground_robot_position_t {
-  float hero_x;
-  float hero_y;
-  float engineer_x;
-  float engineer_y;
+  float heavy_x;      // 2027: 重装 x（原 hero_x）
+  float heavy_y;      // 2027: 重装 y（原 hero_y）
+  float reserved_1;   // 2027: 保留（原 engineer_x）
+  float reserved_2;   // 2027: 保留（原 engineer_y）
   float standard_3_x;
   float standard_3_y;
   float standard_4_x;
   float standard_4_y;
-  float reserved1;
-  float reserved2;
+  float reserved_3;   // 2027: 保留（原空中 x）
+  float reserved_4;   // 2027: 保留
 };
+
+static_assert(sizeof(ground_robot_position_t) == 40,
+              "0x020B 地面机器人位置必须为 40 字节");
 
 /**
  * @struct map_robot_data_t
- * @brief 0x0305 选手端接收机器人数据 (官方表1-37)
- * @details 数据长度: 24字节
+ * @brief 0x0305 选手端接收机器人数据 (官方表 1-37)
+ * @details 数据长度: 24字节（2027 不变，但字段语义重排）
  */
 struct map_robot_data_t {
-  quint16 hero_position_x;
-  quint16 hero_position_y;
-  quint16 engineer_position_x;
-  quint16 engineer_position_y;
+  quint16 heavy_position_x;        // 2027: 对方重装 x（原 hero）
+  quint16 heavy_position_y;        // 2027: 对方重装 y
+  quint16 reserved_position_1;     // 2027: 保留（原对方工程 x）
+  quint16 reserved_position_2;     // 2027: 保留（原对方工程 y）
   quint16 infantry_3_position_x;
   quint16 infantry_3_position_y;
   quint16 infantry_4_position_x;
   quint16 infantry_4_position_y;
-  quint16 infantry_5_position_x;
-  quint16 infantry_5_position_y;
+  quint16 reserved_position_3;     // 2027: 保留
+  quint16 reserved_position_4;     // 2027: 保留
   quint16 sentry_position_x;
   quint16 sentry_position_y;
 };
+
+static_assert(sizeof(map_robot_data_t) == 24,
+              "0x0305 选手端机器人数据必须为 24 字节");
 
 // 遗留结构体：仅用于内部逻辑兼容，网络传输已迁移至 Protobuf。
 

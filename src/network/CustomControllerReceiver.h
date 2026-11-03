@@ -59,6 +59,18 @@ public:
                    int baudRate = kCustomControllerDefaultBaudRate);
 
   /**
+   * @brief 自动选择并打开一个可用串口。
+   * @details 现场设备名随主机和热插拔变化，自动枚举 `QSerialPortInfo`：
+   *          优先匹配控制器转换器常见厂商（FTDI / Silicon Labs / WCH），
+   *          找不到时回退到第一个可用串口。没有可用端口时发出带诊断信息的
+   *          errorOccurred，帮助区分"没插转换器"和"驱动或权限问题"。
+   */
+  bool startSerialAuto(int baudRate = kCustomControllerDefaultBaudRate);
+
+  /// 枚举当前可用串口，返回 `设备名 (描述)` 形式的可读列表，供诊断日志使用。
+  static QStringList availableSerialPorts();
+
+  /**
    * @brief 绑定 UDP 端口并开始接收（兼容旧 RJ45 链路与工具联调）。
    * @param port 端口，0 表示由系统分配。
    */
@@ -121,6 +133,8 @@ private:
   void handleFrames(const QVector<CustomControllerFrame> &frames);
   void updateLinkAlive(bool alive, const QString &reason);
   void reportError(const QString &message);
+  /// 周期性输出接收统计，区分“无字节”与“有字节但组不出帧”。
+  void reportReceiveStats();
 
   QSerialPort *m_serial = nullptr;
   QUdpSocket *m_socket = nullptr;
@@ -135,6 +149,10 @@ private:
   bool m_linkAlive = false;
   /// 串口正在 open() 期间抑制 errorOccurred，避免失败报告重复。
   bool m_openingSerial = false;
+  /// 自动枚举串口时抑制逐条错误，由调用方汇总后上报一次。
+  bool m_suppressErrors = false;
+  /// 接收统计日志的节流时间戳（-1 表示尚未输出过）。
+  qint64 m_lastStatsLogMs = -1;
   quint64 m_totalDatagrams = 0;
   quint64 m_totalBytes = 0;
   quint64 m_totalFrames = 0;

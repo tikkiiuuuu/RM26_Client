@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QSerialPort>
+#include <QSerialPortInfo>
 #include <QTimer>
 #include <QUdpSocket>
 
@@ -85,6 +86,87 @@ bool CustomControllerReceiver::startSerial(const QString &portName,
                            .arg(baudRate);
   emit listeningChanged(true);
   return true;
+}
+
+QStringList CustomControllerReceiver::availableSerialPorts() {
+  QStringList result;
+  const QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
+  result.reserve(ports.size());
+  for (const QSerialPortInfo &info : ports) {
+    QString entry = info.portName();
+    const QString description = info.description().trimmed();
+    if (!description.isEmpty()) {
+      entry += QStringLiteral(" (%1)").arg(description);
+    }
+    result.append(entry);
+  }
+  return result;
+}
+
+bool CustomControllerReceiver::startSerialAuto(int baudRate) {
+  const QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
+  if (ports.isEmpty()) {
+    reportError(QStringLiteral(
+        "未发现任何串口：请确认 RS232-USB 转换器已插好、驱动已安装，"
+        "并在 controller.serial_port 指定设备名。"));
+    return false;
+  }
+
+  // 控制器用的转换器常见厂商。命中优先，避免在多串口主机上抢到调试口。
+  static const QStringList kPreferredVendors = {
+      QStringLiteral("FTDI"),        QStringLiteral("Silicon Labs"),
+      QStringLiteral("WCH"),         QStringLiteral("Prolific"),
+      QStringLiteral("QinHeng"),     QStringLiteral("1a86"),
+      QStringLiteral("0403"),        QStringLiteral("10c4"),
+  };
+
+  auto matchesVendor = [](const QSerialPortInfo &info) {
+    const QString vendorId = info.hasVendorIdentifier()
+                                 ? QString::number(info.vendorIdentifier(), 16)
+                                 : QString();
+    const QString haystack =
+        (info.description() + QLatin1Char(' ') + info.manufacturer() +
+         QLatin1Char(' ') + vendorId)
+            .toLower();
+    for (const QString &vendor : kPreferredVendors) {
+      if (haystack.contains(vendor.toLower())) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  QStringList candidates;
+  for (const QSerialPortInfo &info : ports) {
+    if (matchesVendor(info)) {
+      candidates.prepend(info.portName());
+    } else {
+      candidates.append(info.portName());
+    }
+  }
+
+  QStringList failures;
+  // 逐一试探时抑制逐条错误，避免多串口主机（如 /dev/ttyS0..S31）刷屏；
+  // 全部失败后只上报一条带完整诊断的信息。
+  m_suppressErrors = true;
+  for (const QString &candidate : candidates) {
+    if (startSerial(candidate, baudRate)) {
+      m_suppressErrors = false;
+      qInfo().noquote()
+          << QStringLiteral("[controller-link] 自动选择串口 %1（候选：%2）")
+                 .arg(candidate, availableSerialPorts().join(QStringLiteral("; ")));
+      return true;
+    }
+    failures.append(candidate);
+  }
+  m_suppressErrors = false;
+
+  reportError(QStringLiteral("所有 %1 个串口均无法打开（%2）：%3。常见原因是当前用户不在 "
+                             "dialout 组、设备被其他程序占用，或未接 RS232-USB 转换器。")
+                  .arg(failures.size())
+                  .arg(failures.join(QStringLiteral(", ")))
+                  .arg(m_lastError));
+  return false;
 }
 
 bool CustomControllerReceiver::startUdp(quint16 port,
@@ -230,6 +312,10 @@ void CustomControllerReceiver::onUdpReadyRead() {
 }
 
 void CustomControllerReceiver::onWatchdogTimeout() {
+  // 即使从未收到过有效帧，也要周期性输出接收统计：
+  // "0 字节" 和 "有字节但组不出帧" 是两类完全不同的故障，现场必须能区分。
+  reportReceiveStats();
+
   if (!m_linkAlive || m_lastFrameMs < 0) {
     return;
   }
@@ -238,6 +324,50 @@ void CustomControllerReceiver::onWatchdogTimeout() {
     updateLinkAlive(false,
                     QStringLiteral("超过 %1 ms 未收到控制器帧").arg(m_linkTimeoutMs));
   }
+}
+
+void CustomControllerReceiver::reportReceiveStats() {
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (m_lastStatsLogMs >= 0 && nowMs - m_lastStatsLogMs < kStatsLogIntervalMs) {
+    return;
+  }
+  m_lastStatsLogMs = nowMs;
+
+  // 端口打开着但一个字节都没收到：接线、转换器供电或 TX/RX 反接。
+  if (m_totalBytes == 0) {
+    qWarning().noquote()
+        << QStringLiteral("[controller-link] 已打开 %1 但未收到任何字节"
+                          "（检查 TX/RX 是否交叉、转换器是否供电、控制器是否在运行）")
+               .arg(endpointDescription());
+    return;
+  }
+
+  // 收到字节但组不出帧：波特率不符或电平异常，最常见。
+  if (m_totalFrames == 0) {
+    qWarning().noquote()
+        << QStringLiteral(
+               "[controller-link] 收到 %1 字节但未组出任何有效帧"
+               "（crc8=%2 crc16=%3 resync=%4）——优先核对波特率是否为 %5，"
+               "以及控制器固件是否为真实数据模式")
+               .arg(m_totalBytes)
+               .arg(m_policy.crc8Failures())
+               .arg(m_policy.crc16Failures())
+               .arg(m_policy.resyncBytes())
+               .arg(m_serial && m_serial->isOpen() ? m_serial->baudRate() : 0);
+    return;
+  }
+
+  qInfo().noquote()
+      << QStringLiteral(
+             "[controller-link] stats bytes=%1 frames=%2 control=%3 lost=%4 "
+             "crc8=%5 crc16=%6 resync=%7")
+             .arg(m_totalBytes)
+             .arg(m_totalFrames)
+             .arg(m_controlFrames)
+             .arg(m_policy.lostFrames())
+             .arg(m_policy.crc8Failures())
+             .arg(m_policy.crc16Failures())
+             .arg(m_policy.resyncBytes());
 }
 
 void CustomControllerReceiver::handleFrames(
@@ -284,6 +414,10 @@ void CustomControllerReceiver::updateLinkAlive(bool alive,
 
 void CustomControllerReceiver::reportError(const QString &message) {
   m_lastError = message;
+  // 自动发现阶段逐条失败不单独上报，由调用方汇总成一条诊断信息。
+  if (m_suppressErrors) {
+    return;
+  }
   qWarning().noquote() << "[controller-link]" << message;
   emit errorOccurred(message);
 }

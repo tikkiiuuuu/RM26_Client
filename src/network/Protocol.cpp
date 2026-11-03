@@ -255,22 +255,36 @@ bool Protocol::parsePacket(const QByteArray &packet,
   // 0x0101: 场地事件数据
   // ---------------------------------------------------------------------------
   case CmdID::EVENT_DATA: {
-    if (payload.size() == 4) {
-        event_data_t data;
-        if (deserialize(payload, data)) {
-            auto *evt = message.mutable_event();
-            evt->set_event_id(0x0101); // 使用 0x0101 作为事件ID
-            evt->set_param(std::to_string(data.event_data)); // 将32位数据转为字符串传递
+    // 2027：0x0101 从 4 字节扩到 8 字节，位定义全部重做。
+    // 4 字节为 2026 旧格式，8 字节为 2027 新格式，按长度分流以保证兼容。
+    if (payload.size() >= static_cast<int>(sizeof(event_data_t))) {
+      event_data_t data;
+      if (deserialize(payload, data)) {
+        auto *evt = message.mutable_event();
+        evt->set_event_id(0x0101);
+        // 2027 两个事件字均需保留；用逗号分隔便于下游自行按位解释。
+        evt->set_param(QStringLiteral("%1,%2")
+                           .arg(data.event_data)
+                           .arg(data.event_data_2)
+                           .toStdString());
         hasPayload = true;
-        }
+      }
+    } else if (payload.size() == 4) {
+      // 2026 旧格式：单 uint32 事件字（保留以兼容旧固件）。
+      quint32 legacyEvent = 0;
+      std::memcpy(&legacyEvent, payload.constData(), sizeof(legacyEvent));
+      auto *evt = message.mutable_event();
+      evt->set_event_id(0x0101);
+      evt->set_param(std::to_string(legacyEvent));
+      hasPayload = true;
     } else {
-        GameEventData data;
-        if (deserialize(payload, data)) {
-            // 转换为 Protobuf Event 消息
-            auto *evt = message.mutable_event();
-            evt->set_event_id(data.eventType);
+      GameEventData data;
+      if (deserialize(payload, data)) {
+        // 转换为 Protobuf Event 消息
+        auto *evt = message.mutable_event();
+        evt->set_event_id(data.eventType);
         hasPayload = true;
-        }
+      }
     }
     break;
   }
@@ -282,9 +296,9 @@ bool Protocol::parsePacket(const QByteArray &packet,
     radar_mark_data_t data;
     if (deserialize(payload, data)) {
       // 转换为 Protobuf RadarMarkData 消息
+      // 2027：原 mark_hero_progress / mark_engineer_progress 合并为 mark_heavy_progress
       auto *radar = message.mutable_game_info()->mutable_radar_mark_data();
-      radar->set_mark_hero_progress(data.mark_hero_progress);
-      radar->set_mark_engineer_progress(data.mark_engineer_progress);
+      radar->set_mark_heavy_progress(data.mark_hero_progress);
       radar->set_mark_standard_3_progress(data.mark_standard_3_progress);
       radar->set_mark_standard_4_progress(data.mark_standard_4_progress);
       radar->set_info(data.info);
@@ -294,6 +308,23 @@ bool Protocol::parsePacket(const QByteArray &packet,
       bool isActivatable = (data.info & (1 << 14)) != 0;
       radar->set_energy_activatable(isActivatable);
 
+      hasPayload = true;
+    }
+    break;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 0x020E: 雷达自主决策同步（2027：1 → 8 字节，含装甲加固区）
+  // ---------------------------------------------------------------------------
+  case CmdID::RADAR_DECISION: {
+    radar_decision_t data;
+    if (deserialize(payload, data)) {
+      auto *radar = message.mutable_radar_decision();
+      radar->set_radar_info(data.radar_info);
+      radar->set_radar_info_2(data.radar_info_2);
+      radar->set_fortify_center_x(data.fortify_center_x);
+      radar->set_fortify_center_y(data.fortify_center_y);
+      radar->set_fortify_radius(data.fortify_radius);
       hasPayload = true;
     }
     break;
@@ -341,13 +372,16 @@ bool Protocol::parsePacket(const QByteArray &packet,
     if (deserialize(payload, data)) {
       // UDP 兜底链路将 0x0003 的“己方视角”血量转为 GlobalUnitStatus。
       // 客户端再根据 currentRobotId 解释为红/蓝方己方。
+      // 2027：0x0003 从 20 字节扩至 24 字节，前哨站由“己方/对方”改为 R/B 前哨。
+      //       此处 UDP 兜底链路沿用己方视角映射到 R 前哨字段，MQTT 正式链路
+      //       仍以 GlobalUnitStatus 的 R/B 语义为准。
       auto *status = message.mutable_global_unit_status();
       status->set_base_health(data.ally_base_HP);
       status->set_base_status(data.ally_base_HP == 0 ? 3 : 1);
-      status->set_outpost_health(data.ally_outpost_HP);
-      status->set_outpost_status(data.ally_outpost_HP == 0 ? 3 : 1);
+      status->set_outpost_r_health(data.outpost_R_HP);
+      status->set_outpost_r_status(data.outpost_R_HP == 0 ? 3 : 1);
       status->add_robot_health(data.ally_1_robot_HP);
-      status->add_robot_health(data.ally_2_robot_HP);
+      // 2027：ID 2 工程已合并入重装，ally_2_robot_HP 为保留位，不再加入列表
       status->add_robot_health(data.ally_3_robot_HP);
       if (data.ally_4_robot_HP > 0 || data.ally_7_robot_HP > 0) {
         status->add_robot_health(data.ally_4_robot_HP);
@@ -355,6 +389,9 @@ bool Protocol::parsePacket(const QByteArray &packet,
           status->add_robot_health(data.ally_7_robot_HP);
         }
       }
+      // 2027 新增：累计控制度
+      status->set_total_cp_ally(data.ally_control_degree);
+      status->set_total_cp_enemy(data.enemy_control_degree);
       hasPayload = true;
     }
     break;
@@ -387,16 +424,16 @@ bool Protocol::parsePacket(const QByteArray &packet,
   case CmdID::BUFF_STATUS: {
     buff_t data;
     if (deserialize(payload, data)) {
+      // 2027：0x0204 从 8 字节缩为 7 字节，删除了「机器人剩余能量值反馈」（底盘能量体系取消）。
+      // 按 7 字节解析可兼容 8 字节旧包（deserialize 只读前 7 字节）。
       auto *evt = message.mutable_event();
       evt->set_event_id(0x0204);
-      // 将多个字节编码为 CSV 格式字符串: recovery,cooling,defence,vulnerability,attack,energy
-      QString params = QString("%1,%2,%3,%4,%5,%6")
+      QString params = QString("%1,%2,%3,%4,%5")
                            .arg(data.recovery_buff)
                            .arg(data.cooling_buff)
                            .arg(data.defence_buff)
                            .arg(data.vulnerability_buff)
-                           .arg(data.attack_buff)
-                           .arg(data.remaining_energy);
+                           .arg(data.attack_buff);
       evt->set_param(params.toStdString());
     }
     break;
@@ -441,11 +478,10 @@ bool Protocol::parsePacket(const QByteArray &packet,
   case CmdID::GROUND_ROBOT_POSITION: {
     ground_robot_position_t data;
     if (deserialize(payload, data)) {
+      // 2027：字段 0-7 由英雄改为重装；工程与空中坐标改为保留位，不再上报。
       auto *groundPos = message.mutable_ground_robot_position();
-      groundPos->set_hero_x(data.hero_x);
-      groundPos->set_hero_y(data.hero_y);
-      groundPos->set_engineer_x(data.engineer_x);
-      groundPos->set_engineer_y(data.engineer_y);
+      groundPos->set_heavy_x(data.heavy_x);
+      groundPos->set_heavy_y(data.heavy_y);
       groundPos->set_infantry_3_x(data.standard_3_x);
       groundPos->set_infantry_3_y(data.standard_3_y);
       groundPos->set_infantry_4_x(data.standard_4_x);
@@ -461,17 +497,14 @@ bool Protocol::parsePacket(const QByteArray &packet,
   case CmdID::MAP_ROBOT_DATA: {
     map_robot_data_t data;
     if (deserialize(payload, data)) {
+      // 2027：对方英雄改为重装；工程与空中坐标改为保留位。
       auto *enemyPos = message.mutable_enemy_positions();
-      enemyPos->set_hero_x(data.hero_position_x);
-      enemyPos->set_hero_y(data.hero_position_y);
-      enemyPos->set_engineer_x(data.engineer_position_x);
-      enemyPos->set_engineer_y(data.engineer_position_y);
+      enemyPos->set_heavy_x(data.heavy_position_x);
+      enemyPos->set_heavy_y(data.heavy_position_y);
       enemyPos->set_infantry_3_x(data.infantry_3_position_x);
       enemyPos->set_infantry_3_y(data.infantry_3_position_y);
       enemyPos->set_infantry_4_x(data.infantry_4_position_x);
       enemyPos->set_infantry_4_y(data.infantry_4_position_y);
-      enemyPos->set_infantry_5_x(data.infantry_5_position_x);
-      enemyPos->set_infantry_5_y(data.infantry_5_position_y);
       enemyPos->set_sentry_x(data.sentry_position_x);
       enemyPos->set_sentry_y(data.sentry_position_y);
       hasPayload = true;

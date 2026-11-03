@@ -331,14 +331,18 @@ struct BaseData {
   TeamColor team;           // 所属队伍颜色
   quint16 currentHP;        // 当前血量 (0-5000)
   quint16 maxHP;            // 最大血量
-  quint16 virtualShield;    // 虚拟护盾值
+  quint16 virtualShield;    // 虚拟护盾值（2026 语义；2027 不再上报）
   bool isInvincible;        // 是否处于无敌状态
   quint8 status;            // 基地状态 (0:无敌, 1:无敌解除, 2:开甲)
+  // 2027：基地阵地控制状态（0 完全控制 / 1 临时控制 / 2 未控制）。
+  // 协议字段名仍为 base_shield，但语义已从“护盾值”改为“阵地控制状态”，
+  // 因此单独存放，不能复用 virtualShield，否则血量条会显示错误的 “(+N)”。
+  quint8 controlState;      // 阵地控制状态
   QDateTime lastUpdateTime; // 最后更新时间
 
   BaseData()
       : team(TeamColor::RED), currentHP(5000), maxHP(5000), virtualShield(0),
-        isInvincible(true), status(0) {}
+        isInvincible(true), status(0), controlState(0) {}
 };
 
 /**
@@ -1082,9 +1086,9 @@ public:
 
   void updateBuff(const robomaster::Buff &data);
   void updateRuneStatusSync(const robomaster::RuneStatusSync &data);
-  void updateAirSupportStatusSync(const robomaster::AirSupportStatusSync &data);
+  // 2027：AirSupportStatusSync 已从协议删除
   void updateTechCoreMotionStateSync(const robomaster::TechCoreMotionStateSync &data);
-  void updateDeployModeStatusSync(const robomaster::DeployModeStatusSync &data);
+  // 2027：DeployModeStatusSync 已从协议删除
   void updateGroundRobotPosition(const robomaster::GroundRobotPosition &data);
   void updateEnemyPositions(const robomaster::MapRobotData &data);
   // 0x020D 雷达标记/能量机关数据更新
@@ -1379,6 +1383,10 @@ private:
   BaseData m_blueBase;
   bool m_redBaseStatusObserved = false;
   bool m_blueBaseStatusObserved = false;
+  // 2027 新增：双方累计控制度（0x0003 / GlobalUnitStatus 字段 15/16）。
+  // 按"己方/对方"视角存放，避免下游再判断红蓝。
+  quint16 m_allyControlDegree = 0;
+  quint16 m_enemyControlDegree = 0;
 
   OutpostData m_redOutpostData;
   OutpostData m_blueOutpostData;

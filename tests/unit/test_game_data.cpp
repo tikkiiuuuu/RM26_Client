@@ -821,57 +821,6 @@ private slots:
              QStringLiteral("7:00 对方空中支援被反制，己方剩余可反制次数 2"));
   }
 
-  void testAirSupportLaserTargetingUsesStateEdges() {
-    GameData gameData;
-    QSignalSpy targetingSpy(
-        &gameData, &GameData::airSupportTargetingStateChanged);
-    QSignalSpy statusSpy(&gameData, &GameData::airSupportStatusUpdated);
-
-    robomaster::AirSupportStatusSync status;
-    status.set_airsupport_status(1);
-    status.set_left_time(30);
-    status.set_cost_coins(5);
-    status.set_is_being_targeted(1);
-    status.set_shooter_status(1);
-
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(gameData.airSupportIsBeingTargeted(), 1);
-    QCOMPARE(gameData.airSupportShooterStatus(), 1);
-    QCOMPARE(targetingSpy.count(), 1);
-    QCOMPARE(targetingSpy.at(0).at(0).toBool(), true);
-    QCOMPARE(statusSpy.count(), 1);
-
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(targetingSpy.count(), 1);
-    QCOMPARE(statusSpy.count(), 1);
-
-    status.set_left_time(29);
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(targetingSpy.count(), 1);
-    QCOMPARE(statusSpy.count(), 2);
-
-    status.set_shooter_status(0);
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(gameData.airSupportShooterStatus(), 0);
-    QCOMPARE(targetingSpy.count(), 1);
-    QCOMPARE(statusSpy.count(), 3);
-
-    status.set_is_being_targeted(0);
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(targetingSpy.count(), 2);
-    QCOMPARE(targetingSpy.at(1).at(0).toBool(), false);
-
-    status.set_is_being_targeted(2);
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(gameData.airSupportIsBeingTargeted(), 2);
-    QCOMPARE(targetingSpy.count(), 2);
-
-    status.set_is_being_targeted(1);
-    gameData.updateAirSupportStatusSync(status);
-    QCOMPARE(targetingSpy.count(), 3);
-    QCOMPARE(targetingSpy.at(2).at(0).toBool(), true);
-  }
-
   void testAllyBaseArmorOpenedUsesStateEdgesForRedPerspective() {
     GameData gameData;
     robomaster::GameStatus gameStatus;
@@ -886,14 +835,17 @@ private slots:
 
     robomaster::GlobalUnitStatus status;
     status.set_base_health(5000);
-    status.set_base_shield(100);
+    status.set_base_control_state(100);
     status.set_base_status(2);
 
     // 首包只建立基线，即使已经展开也不补播。
     gameData.updateGlobalUnitStatus(status);
     QCOMPARE(armorOpenedSpy.count(), 0);
     QCOMPARE(gameData.getRedBase().status, static_cast<quint8>(2));
-    QCOMPARE(gameData.getRedBase().virtualShield, static_cast<quint16>(100));
+    // 2027：字段 3 语义由“护盾值”改为“阵地控制状态”，单独存放于 controlState，
+    // 不再复用 virtualShield，避免血量条显示错误的 “(+N)”。
+    QCOMPARE(gameData.getRedBase().controlState, static_cast<quint8>(100));
+    QCOMPARE(gameData.getRedBase().virtualShield, static_cast<quint16>(0));
 
     // 周期性重复快照不应重复触发。
     gameData.updateGlobalUnitStatus(status);
@@ -962,7 +914,7 @@ private slots:
 
     robomaster::GlobalUnitStatus status;
     status.set_base_health(5000);
-    status.set_base_shield(75);
+    status.set_base_control_state(75);
     status.set_base_status(1);
     gameData.updateGlobalUnitStatus(status);
     QCOMPARE(armorOpenedSpy.count(), 0);
@@ -971,7 +923,8 @@ private slots:
     gameData.updateGlobalUnitStatus(status);
     QCOMPARE(armorOpenedSpy.count(), 1);
     QCOMPARE(gameData.getBlueBase().status, static_cast<quint8>(2));
-    QCOMPARE(gameData.getBlueBase().virtualShield, static_cast<quint16>(75));
+    QCOMPARE(gameData.getBlueBase().controlState, static_cast<quint8>(75));
+    QCOMPARE(gameData.getBlueBase().virtualShield, static_cast<quint16>(0));
   }
 
   void testAllyBaseArmorOpenedIsSuppressedBeforeBattle() {

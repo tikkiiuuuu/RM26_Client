@@ -127,24 +127,36 @@ private slots:
     }
   }
 
-  void testAirSupportStatusSyncIncludesLaserFields() {
-    robomaster::AirSupportStatusSync original;
-    original.set_airsupport_status(1);
-    original.set_left_time(20);
-    original.set_cost_coins(8);
-    original.set_is_being_targeted(1);
-    original.set_shooter_status(0);
+  void testGlobalUnitStatusCarries2027ControlDegreeAndOutpostFields() {
+    robomaster::GlobalUnitStatus original;
+    original.set_base_health(5000);
+    original.set_base_control_state(1);      // 2027: 阵地控制状态（原护盾值）
+    original.set_outpost_r_health(1500);     // 2027: R 前哨
+    original.set_outpost_b_health(1400);     // 2027: B 前哨
+    original.set_outpost_r_status(1);
+    original.set_outpost_b_status(2);
+    original.set_total_cp_ally(120);         // 2027 新增：己方累计控制度
+    original.set_total_cp_enemy(90);         // 2027 新增：对方累计控制度
 
     const std::string serialized = original.SerializeAsString();
     QVERIFY(!serialized.empty());
 
-    robomaster::AirSupportStatusSync parsed;
+    robomaster::GlobalUnitStatus parsed;
     QVERIFY(parsed.ParseFromString(serialized));
-    QCOMPARE(parsed.airsupport_status(), 1u);
-    QCOMPARE(parsed.left_time(), 20u);
-    QCOMPARE(parsed.cost_coins(), 8u);
-    QCOMPARE(parsed.is_being_targeted(), 1u);
-    QCOMPARE(parsed.shooter_status(), 0u);
+    QCOMPARE(parsed.base_control_state(), 1u);
+    QCOMPARE(parsed.outpost_r_health(), 1500u);
+    QCOMPARE(parsed.outpost_b_health(), 1400u);
+    QCOMPARE(parsed.outpost_r_status(), 1u);
+    QCOMPARE(parsed.outpost_b_status(), 2u);
+    QCOMPARE(parsed.total_cp_ally(), 120u);
+    QCOMPARE(parsed.total_cp_enemy(), 90u);
+  }
+
+  /// 2027 删除的指令必须不再存在于 schema 中（防止误加回）。
+  void testRemoved2027CommandsAreAbsent() {
+    const auto *message = robomaster::RoboMasterMessage::descriptor();
+    QVERIFY(message->FindFieldByName("deploy_mode_status_sync") == nullptr);
+    QVERIFY(message->FindFieldByName("air_support_command") == nullptr);
   }
 };
 

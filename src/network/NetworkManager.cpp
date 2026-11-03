@@ -771,58 +771,6 @@ void NetworkManager::sendAssemblyCommand(int operation, int difficulty) {
 #endif
 }
 
-bool NetworkManager::sendAirSupportCommand(int commandId) {
-#ifdef RM_HAS_MQTT
-  if (shouldThrottleCommand(m_lastAirSupportCommandSentMs, 1000)) {
-    qWarning() << "NetworkManager: AirSupportCommand throttled to <= 1Hz"
-               << "commandId=" << commandId;
-    return false;
-  }
-
-  robomaster::AirSupportCommand cmd;
-  cmd.set_command_id(commandId);
-
-  const QByteArray payload = serializeMessage(cmd);
-  // AirSupportCommand.command_id 使用显式存在性，因此中断命令 command_id=0
-  // 也必须在传输数据中保留该字段。
-  if (payload.isEmpty()) {
-    qWarning() << "NetworkManager: Failed to serialize AirSupportCommand protobuf"
-               << "commandId=" << commandId
-               << "command=" << airSupportCommandName(commandId);
-    return false;
-  }
-
-  if (m_mqttManager && m_mqttManager->isConnected()) {
-    if (!m_mqttManager->publish(QStringLiteral("AirSupportCommand"), payload, 1)) {
-      qWarning() << "NetworkManager: Failed to publish AirSupportCommand"
-                 << "commandId=" << commandId
-                 << "command=" << airSupportCommandName(commandId);
-      return false;
-    }
-    const QByteArray debugLog =
-        QStringLiteral("MQTT TX AirSupportCommand topic=AirSupportCommand "
-                       "commandId=%1 command=%2 bytes=%3")
-            .arg(commandId)
-            .arg(airSupportCommandName(commandId))
-            .arg(payload.size())
-            .toUtf8();
-    qInfo() << "NetworkManager: Published AirSupportCommand via MQTT"
-            << "commandId=" << commandId
-            << "command=" << airSupportCommandName(commandId)
-            << "bytes=" << payload.size();
-    emit dataSent(debugLog);
-    return true;
-  }
-
-  qWarning() << "NetworkManager: MQTT not connected, dropping AirSupportCommand";
-  return false;
-#else
-  Q_UNUSED(commandId);
-  qWarning() << "NetworkManager: MQTT not available in this build, dropping AirSupportCommand";
-  return false;
-#endif
-}
-
 void NetworkManager::sendRobotPerformanceSelection(uint32_t shooter, uint32_t chassis, uint32_t sentryControl) {
 #ifdef RM_HAS_MQTT
   robomaster::RobotPerformanceSelectionCommand cmd;
@@ -849,40 +797,6 @@ void NetworkManager::sendRobotPerformanceSelection(uint32_t shooter, uint32_t ch
   Q_UNUSED(chassis);
   Q_UNUSED(sentryControl);
   qWarning() << "NetworkManager: MQTT not available in this build, dropping RobotPerformanceSelectionCommand";
-#endif
-}
-
-void NetworkManager::sendHeroDeployMode(uint32_t mode) {
-#ifdef RM_HAS_MQTT
-  robomaster::HeroDeployModeEventCommand cmd;
-  cmd.set_mode(mode);
-
-  // proto3 中标量字段取默认值 0 时，合法序列化结果可能是“空 payload”。
-  // 英雄退出部署命令 mode=0 就属于这种情况，不能把空 payload 误判成失败。
-  std::string buffer;
-  if (!cmd.SerializeToString(&buffer)) {
-    qWarning() << "NetworkManager: Failed to serialize HeroDeployModeEventCommand protobuf";
-    return;
-  }
-  const QByteArray payload(buffer.data(), static_cast<int>(buffer.size()));
-
-  if (m_mqttManager && m_mqttManager->isConnected()) {
-    if (!m_mqttManager->publish(QStringLiteral("HeroDeployModeEventCommand"),
-                                payload, 1)) {
-      qWarning() << "NetworkManager: Failed to publish HeroDeployModeEventCommand"
-                 << "mode=" << mode << "payloadSize=" << payload.size();
-      return;
-    }
-    emit dataSent(payload);
-    qInfo() << "NetworkManager: Published HeroDeployModeEventCommand via MQTT"
-            << "mode=" << mode << "bytes=" << payload.size();
-    return;
-  }
-
-  qWarning() << "NetworkManager: MQTT not connected, dropping HeroDeployModeEventCommand";
-#else
-  Q_UNUSED(mode);
-  qWarning() << "NetworkManager: MQTT not available in this build, dropping HeroDeployModeEventCommand";
 #endif
 }
 
@@ -1116,14 +1030,14 @@ void NetworkManager::subscribeToTopics() {
       "CustomByteBlock",        // 机器人自定义上传数据流
       "TechCoreMotionStateSync", // 科技核心运动状态同步
       "RobotPerformanceSelectionSync", // 性能体系状态同步
-      "DeployModeStatusSync",   // 英雄部署模式状态同步
+      // 2027：DeployModeStatusSync（英雄部署模式）已从协议删除
       "Event",                  // 事件通知
       "CustomRobotData",         // 自定义机器人数据
       "RuneStatusSync",         // 能量机关状态同步
       "SentryStatusSync",       // 哨兵姿态与弱化状态
       "DartSelectTargetStatusSync", // 飞镖目标选择状态同步
       "SentryCtrlResult",       // 哨兵控制结果
-      "AirSupportStatusSync",   // 空中支援状态
+      // 2027：AirSupportStatusSync（空中支援）已从协议删除
   };
 
   for (const QString &topic : topics) {
@@ -1200,42 +1114,51 @@ void NetworkManager::processMqttMessage(const QString &topic,
                          static_cast<int>(msg.base_health())},
                         {QStringLiteral("enemy_base_health"),
                          static_cast<int>(msg.enemy_base_health())},
-                        {QStringLiteral("outpost_health"),
-                         static_cast<int>(msg.outpost_health())},
-                        {QStringLiteral("enemy_outpost_health"),
-                         static_cast<int>(msg.enemy_outpost_health())},
+                        // 2027：前哨站改为地图固定位置的 R/B 前哨
+                        {QStringLiteral("outpost_R_health"),
+                         static_cast<int>(msg.outpost_r_health())},
+                        {QStringLiteral("outpost_B_health"),
+                         static_cast<int>(msg.outpost_b_health())},
                         {QStringLiteral("base_status"),
                          static_cast<int>(msg.base_status())},
                         {QStringLiteral("enemy_base_status"),
                          static_cast<int>(msg.enemy_base_status())},
-                        {QStringLiteral("outpost_status"),
-                         static_cast<int>(msg.outpost_status())},
-                        {QStringLiteral("enemy_outpost_status"),
-                         static_cast<int>(msg.enemy_outpost_status())},
-                        {QStringLiteral("base_shield"),
-                         static_cast<int>(msg.base_shield())},
-                        {QStringLiteral("enemy_base_shield"),
-                         static_cast<int>(msg.enemy_base_shield())},
+                        {QStringLiteral("outpost_R_status"),
+                         static_cast<int>(msg.outpost_r_status())},
+                        {QStringLiteral("outpost_B_status"),
+                         static_cast<int>(msg.outpost_b_status())},
+                        // 2027：字段 3/8 语义由“护盾值”改为“阵地控制状态”
+                        {QStringLiteral("base_control_state"),
+                         static_cast<int>(msg.base_control_state())},
+                        {QStringLiteral("enemy_base_control_state"),
+                         static_cast<int>(msg.enemy_base_control_state())},
                         {QStringLiteral("total_damage_ally"),
                          static_cast<int>(msg.total_damage_ally())},
                         {QStringLiteral("total_damage_enemy"),
-                         static_cast<int>(msg.total_damage_enemy())}});
+                         static_cast<int>(msg.total_damage_enemy())},
+                        // 2027 新增：累计控制度
+                        {QStringLiteral("total_CP_ally"),
+                         static_cast<int>(msg.total_cp_ally())},
+                        {QStringLiteral("total_CP_enemy"),
+                         static_cast<int>(msg.total_cp_enemy())}});
         // 详细明文日志：打印所有字段
         QStringList rHp, rBul;
         for (int i = 0; i < msg.robot_health_size(); ++i) rHp << QString::number(msg.robot_health(i));
         for (int i = 0; i < msg.robot_bullets_size(); ++i) rBul << QString::number(msg.robot_bullets(i));
         qInfo().noquote()
-            << QStringLiteral("[GlobalUnitStatus] base_hp=%1 base_status=%2 base_shield=%3 "
-                              "outpost_hp=%4 outpost_status=%5 "
-                              "enemy_base_hp=%6 enemy_base_status=%7 enemy_base_shield=%8 "
-                              "enemy_outpost_hp=%9 enemy_outpost_status=%10 "
-                              "robot_hp=[%11] robot_bullets=[%12] "
-                              "dmg_ally=%13 dmg_enemy=%14")
+            << QStringLiteral("[GlobalUnitStatus] base_hp=%1 base_status=%2 base_ctrl=%3 "
+                              "outpost_R_hp=%4 outpost_R_status=%5 "
+                              "enemy_base_hp=%6 enemy_base_status=%7 enemy_base_ctrl=%8 "
+                              "outpost_B_hp=%9 outpost_B_status=%10 "
+                              "CP=%11/%12 "
+                              "robot_hp=[%13] robot_bullets=[%14] "
+                              "dmg_ally=%15 dmg_enemy=%16")
                    .arg(msg.base_health()).arg(msg.base_status())
-                   .arg(msg.base_shield()).arg(msg.outpost_health())
-                   .arg(msg.outpost_status()).arg(msg.enemy_base_health())
-                   .arg(msg.enemy_base_status()).arg(msg.enemy_base_shield())
-                   .arg(msg.enemy_outpost_health()).arg(msg.enemy_outpost_status())
+                   .arg(msg.base_control_state()).arg(msg.outpost_r_health())
+                   .arg(msg.outpost_r_status()).arg(msg.enemy_base_health())
+                   .arg(msg.enemy_base_status()).arg(msg.enemy_base_control_state())
+                   .arg(msg.outpost_b_health()).arg(msg.outpost_b_status())
+                   .arg(msg.total_cp_ally()).arg(msg.total_cp_enemy())
                    .arg(rHp.join(QStringLiteral(",")))
                    .arg(rBul.join(QStringLiteral(",")))
                    .arg(msg.total_damage_ally()).arg(msg.total_damage_enemy());
@@ -1351,13 +1274,12 @@ void NetworkManager::processMqttMessage(const QString &topic,
                        msg.can_remote_ammo()}});
       qInfo().noquote()
           << QStringLiteral("[RobotDynamicStatus] hp=%1 heat=%2 fire_rate=%3 "
-                            "chassis_energy=%4 buf_energy=%5 "
-                            "exp=%6 exp_up=%7 fired=%8 ammo=%9 "
-                            "out_of_combat=%10 combat_countdown=%11 "
-                            "remote_heal=%12 remote_ammo=%13")
+                            "buf_energy=%4 "
+                            "exp=%5 exp_up=%6 fired=%7 ammo=%8 "
+                            "out_of_combat=%9 combat_countdown=%10 "
+                            "remote_heal=%11 remote_ammo=%12")
                  .arg(msg.current_health()).arg(msg.current_heat())
                  .arg(msg.last_projectile_fire_rate())
-                 .arg(msg.current_chassis_energy())
                  .arg(msg.current_buffer_energy())
                  .arg(msg.current_experience()).arg(msg.experience_for_upgrade())
                  .arg(msg.total_projectiles_fired()).arg(msg.remaining_ammo())
@@ -1618,40 +1540,6 @@ void NetworkManager::processMqttMessage(const QString &topic,
       qInfo() << "NetworkManager:" << debugLog;
       emit dataReceived(debugLog);
       m_gameData->updatePenalty(msg);
-    }
-  } else if (topic == "AirSupportStatusSync") {
-    robomaster::AirSupportStatusSync msg;
-    if (msg.ParseFromArray(payload.data(), payload.size())) {
-      dumpMqttEvent(
-          QStringLiteral("parsed"), topic, payload, m_gameData,
-          QStringLiteral("AirSupportStatusSync status=%1 left_time=%2 cost=%3 "
-                         "is_being_targeted=%4 shooter_status=%5")
-              .arg(msg.airsupport_status())
-              .arg(msg.left_time())
-              .arg(msg.cost_coins())
-              .arg(msg.is_being_targeted())
-              .arg(msg.shooter_status()),
-          QJsonObject{{QStringLiteral("airsupport_status"),
-                       static_cast<int>(msg.airsupport_status())},
-                      {QStringLiteral("left_time"),
-                       static_cast<int>(msg.left_time())},
-                      {QStringLiteral("cost_coins"),
-                       static_cast<int>(msg.cost_coins())},
-                      {QStringLiteral("is_being_targeted"),
-                       static_cast<int>(msg.is_being_targeted())},
-                      {QStringLiteral("shooter_status"),
-                       static_cast<int>(msg.shooter_status())}});
-      m_gameData->updateAirSupportStatusSync(msg);
-    }
-  } else if (topic == "DeployModeStatusSync") {
-    robomaster::DeployModeStatusSync msg;
-    if (msg.ParseFromArray(payload.data(), payload.size())) {
-      dumpMqttEvent(
-          QStringLiteral("parsed"), topic, payload, m_gameData,
-          QStringLiteral("DeployModeStatusSync status=%1").arg(msg.status()),
-          QJsonObject{{QStringLiteral("status"),
-                       static_cast<int>(msg.status())}});
-      m_gameData->updateDeployModeStatusSync(msg);
     }
   }
 

@@ -548,6 +548,9 @@ private:
   NetworkManager *m_networkManager = nullptr; // 网络通信管理器
   CustomControllerReceiver *m_customControllerReceiver =
       nullptr; // 自定义控制器链路接收器 (0x0302)
+  // 0x0302 上行转发的 30 Hz 限频状态（-1 表示尚未转发过）。
+  qint64 m_lastControllerForwardMs = -1;
+  quint64 m_controllerForwardDropped = 0;
   RM::TacticalAnalyzer *m_tacticalAnalyzer = nullptr; // 战术分析引擎
   MqttClient *m_mqttClient = nullptr;          // MQTT 客户端（可选，取决于是否找到 Qt6::Mqtt）
   QMediaPlayer *m_bgmPlayer = nullptr;        // 背景音乐播放器

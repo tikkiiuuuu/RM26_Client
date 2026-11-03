@@ -2109,7 +2109,7 @@ void GameData::updateRobotDynamicStatus(const robomaster::RobotDynamicStatus &da
   robot->launchingFrequency =
       static_cast<quint16>(data.last_projectile_fire_rate());
   robot->currentChassisEnergy =
-      static_cast<quint16>(data.current_chassis_energy());
+      static_cast<quint16>(data.current_buffer_energy());
   robot->power = robot->currentChassisEnergy;
   robot->bufferEnergy = static_cast<quint16>(data.current_buffer_energy());
   const quint64 currentExperience = data.current_experience();
@@ -2667,8 +2667,8 @@ void GameData::updateGlobalUnitStatus(const robomaster::GlobalUnitStatus &data) 
                                                      : compactEnemyRoster);
   const bool hasEnemySnapshot =
       data.robot_health_size() > allyRoster.size() ||
-      data.enemy_base_health() > 0 || data.enemy_outpost_health() > 0 ||
-      data.enemy_base_status() > 0 || data.enemy_outpost_status() > 0 ||
+      data.enemy_base_health() > 0 || data.outpost_b_health() > 0 ||
+      data.enemy_base_status() > 0 || data.outpost_b_status() > 0 ||
       data.total_damage_enemy() > 0;
 
   for (auto &robot : m_robots) {
@@ -2676,31 +2676,55 @@ void GameData::updateGlobalUnitStatus(const robomaster::GlobalUnitStatus &data) 
     robot.tabGlobalCurrentHP = 0;
   }
 
+  // ---------------------------------------------------------------------
+  // 2027 前哨站语义映射
+  //
+  // 2026：字段直接是“己方前哨站 / 对方前哨站”。
+  // 2027：字段是地图固定位置的“R 前哨 / B 前哨”。R 前哨位于开局红方一侧，
+  //       B 前哨位于开局蓝方一侧，与当前视角无关。
+  //       执红时己方前哨 = R 前哨；执蓝时己方前哨 = B 前哨。
+  //
+  // 这里统一换算成“己方/对方”，使下游 OutpostData / 界面逻辑不必感知 R/B。
+  // ---------------------------------------------------------------------
+  const quint32 allyOutpostHP = isBluePerspective ? data.outpost_b_health()
+                                                  : data.outpost_r_health();
+  const quint32 enemyOutpostHP = isBluePerspective ? data.outpost_r_health()
+                                                   : data.outpost_b_health();
+  const quint32 allyOutpostStatus = isBluePerspective
+                                        ? data.outpost_b_status()
+                                        : data.outpost_r_status();
+  const quint32 enemyOutpostStatus = isBluePerspective
+                                         ? data.outpost_r_status()
+                                         : data.outpost_b_status();
+
   updateBaseHP(allyTeam, static_cast<quint16>(data.base_health()));
   updateBaseStatus(allyTeam, static_cast<quint8>(data.base_status()));
-  // 协议字段 base_shield -> BaseData.virtualShield (proto3 默认 0)
+  // 2027：字段 3/8 语义由“护盾值”改为“阵地控制状态”，不能写入 virtualShield。
   if (isBluePerspective) {
-    m_blueBase.virtualShield = static_cast<quint16>(data.base_shield());
+    m_blueBase.controlState = static_cast<quint8>(data.base_control_state());
   } else {
-    m_redBase.virtualShield = static_cast<quint16>(data.base_shield());
+    m_redBase.controlState = static_cast<quint8>(data.base_control_state());
   }
-  updateOutpostHP(allyTeam, static_cast<quint16>(data.outpost_health()));
-  updateOutpostStatus(allyTeam, static_cast<quint8>(data.outpost_status()));
+  updateOutpostHP(allyTeam, static_cast<quint16>(allyOutpostHP));
+  updateOutpostStatus(allyTeam, static_cast<quint8>(allyOutpostStatus));
 
   if (hasEnemySnapshot) {
     updateBaseHP(enemyTeam, static_cast<quint16>(data.enemy_base_health()));
     updateBaseStatus(enemyTeam, static_cast<quint8>(data.enemy_base_status()));
-    // 敌方虚拟护盾映射
     if (isBluePerspective) {
-      m_redBase.virtualShield = static_cast<quint16>(data.enemy_base_shield());
+      m_redBase.controlState =
+          static_cast<quint8>(data.enemy_base_control_state());
     } else {
-      m_blueBase.virtualShield = static_cast<quint16>(data.enemy_base_shield());
+      m_blueBase.controlState =
+          static_cast<quint8>(data.enemy_base_control_state());
     }
-    updateOutpostHP(enemyTeam,
-                    static_cast<quint16>(data.enemy_outpost_health()));
-    updateOutpostStatus(enemyTeam,
-                        static_cast<quint8>(data.enemy_outpost_status()));
+    updateOutpostHP(enemyTeam, static_cast<quint16>(enemyOutpostHP));
+    updateOutpostStatus(enemyTeam, static_cast<quint8>(enemyOutpostStatus));
   }
+
+  // 2027 新增：累计控制度（胜负第二优先级）。按“己方/对方”视角存放。
+  m_allyControlDegree = static_cast<quint16>(data.total_cp_ally());
+  m_enemyControlDegree = static_cast<quint16>(data.total_cp_enemy());
 
   auto applyRobotSnapshot = [this, &data](int topicIndex, int robotId) -> int {
     if (topicIndex >= data.robot_health_size()) {
@@ -3261,57 +3285,6 @@ void GameData::updateGameStateFromS1(int stage, int remainingTime, int redScore,
   notifyPeriodicRewards(previousStage, previousGameTime);
 }
 
-void GameData::updateAirSupportStatusSync(
-  const robomaster::AirSupportStatusSync &data) {
-  const int oldStatus = m_airSupportStatus;
-  const bool wasBeingTargeted = m_airSupportIsBeingTargeted == 1;
-  const int newStatus = static_cast<int>(data.airsupport_status());
-  const int newLeftTime = static_cast<int>(data.left_time());
-  const int newCostCoins = static_cast<int>(data.cost_coins());
-  const int newIsBeingTargeted =
-      static_cast<int>(data.is_being_targeted());
-  const int newShooterStatus = static_cast<int>(data.shooter_status());
-
-  if (m_airSupportStatus == newStatus &&
-      m_airSupportLeftTime == newLeftTime &&
-      m_airSupportCostCoins == newCostCoins &&
-      m_airSupportIsBeingTargeted == newIsBeingTargeted &&
-      m_airSupportShooterStatus == newShooterStatus) {
-    return;
-  }
-
-  m_airSupportStatus = newStatus;
-  m_airSupportLeftTime = newLeftTime;
-  m_airSupportCostCoins = newCostCoins;
-  m_airSupportIsBeingTargeted = newIsBeingTargeted;
-  m_airSupportShooterStatus = newShooterStatus;
-
-  if (oldStatus != 1 && newStatus == 1) {
-    const RobotData *currentRobot = getCurrentRobot();
-    const bool myIsRed = currentRobot ? (currentRobot->team == TeamColor::RED) : true;
-    emit airSupportStarted(myIsRed);
-  }
-
-  const bool isBeingTargeted = m_airSupportIsBeingTargeted == 1;
-  if (wasBeingTargeted != isBeingTargeted) {
-    emit airSupportTargetingStateChanged(isBeingTargeted);
-  }
-
-  emit airSupportStatusUpdated();
-  emitDataChanged();
-}
-
-void GameData::updateDeployModeStatusSync(
-    const robomaster::DeployModeStatusSync &data) {
-  const int newStatus = static_cast<int>(data.status());
-  if (m_deployModeStatus == newStatus) {
-    return;
-  }
-
-  m_deployModeStatus = newStatus;
-  emit deployModeStatusChanged();
-  emitDataChanged();
-}
 
 void GameData::updateSiloStatusFromSync(int targetId, int open) {
   const int boundedTargetId = qBound(1, targetId, 5);
@@ -3517,8 +3490,8 @@ void GameData::updateGroundRobotPosition(const robomaster::GroundRobotPosition &
     }
   };
 
-  updateIfValid(baseId + 1, data.hero_x(), data.hero_y());
-  updateIfValid(baseId + 2, data.engineer_x(), data.engineer_y());
+  // 2027：ID 1 由英雄改为重装；ID 2 工程已合并入重装，协议不再上报其坐标。
+  updateIfValid(baseId + 1, data.heavy_x(), data.heavy_y());
   updateIfValid(baseId + 3, data.infantry_3_x(), data.infantry_3_y());
   updateIfValid(baseId + 4, data.infantry_4_x(), data.infantry_4_y());
 
@@ -3550,11 +3523,10 @@ void GameData::updateEnemyPositions(const robomaster::MapRobotData &data) {
   };
 
   // 映射各兵种数据
-  updateEnemy(baseId + 1, data.hero_x(), data.hero_y());
-  updateEnemy(baseId + 2, data.engineer_x(), data.engineer_y());
+  // 2027：ID 1 由英雄改为重装；ID 2 工程、5 号位与空中机器人不再上报坐标。
+  updateEnemy(baseId + 1, data.heavy_x(), data.heavy_y());
   updateEnemy(baseId + 3, data.infantry_3_x(), data.infantry_3_y());
   updateEnemy(baseId + 4, data.infantry_4_x(), data.infantry_4_y());
-  updateEnemy(baseId + 5, data.infantry_5_x(), data.infantry_5_y());
   updateEnemy(baseId + 7, data.sentry_x(), data.sentry_y());
 
   emitDataChanged();
@@ -3898,10 +3870,29 @@ void GameData::processProtocolData(
       }
       emit runeActived(m_runeData.type, m_runeData.status);
     } else if (eventId == 5) {
-      addSystemMessage(QStringLiteral("己方英雄累计造成狙击伤害 %1").arg(param),
+      // 2027：事件 5 语义由「己方英雄造成狙击伤害」改为「R 前哨阵地改变控制状态」。
+      // 参数：1 红方临时 / 2 红方完全 / 3 蓝方临时 / 4 蓝方完全。
+      static const char *const kOutpostControlNames[] = {
+          "未知", "红方临时控制", "红方完全控制", "蓝方临时控制", "蓝方完全控制"};
+      bool ok = false;
+      const int state = param.toInt(&ok);
+      const QString desc =
+          (ok && state >= 1 && state <= 4)
+              ? QString::fromUtf8(kOutpostControlNames[state])
+              : QStringLiteral("状态未知(%1)").arg(param);
+      addSystemMessage(QStringLiteral("R 前哨阵地控制状态变更：%1").arg(desc),
                        QStringLiteral("#60D8B7"));
     } else if (eventId == 6) {
-      addSystemMessage(QStringLiteral("对方英雄累计造成狙击伤害 %1").arg(param),
+      // 2027：事件 6 语义由「对方英雄造成狙击伤害」改为「B 前哨阵地改变控制状态」。
+      static const char *const kOutpostControlNames[] = {
+          "未知", "红方临时控制", "红方完全控制", "蓝方临时控制", "蓝方完全控制"};
+      bool ok = false;
+      const int state = param.toInt(&ok);
+      const QString desc =
+          (ok && state >= 1 && state <= 4)
+              ? QString::fromUtf8(kOutpostControlNames[state])
+              : QStringLiteral("状态未知(%1)").arg(param);
+      addSystemMessage(QStringLiteral("B 前哨阵地控制状态变更：%1").arg(desc),
                        QStringLiteral("#d52424"));
     } else if (eventId == 7) {
       eventInfo(evt);
@@ -3973,9 +3964,7 @@ void GameData::processProtocolData(
   case robomaster::RoboMasterMessage::kTechCoreMotionStateSync: {
     updateTechCoreMotionStateSync(message.tech_core_motion_state_sync());
   } break;
-  case robomaster::RoboMasterMessage::kDeployModeStatusSync: {
-    updateDeployModeStatusSync(message.deploy_mode_status_sync());
-  } break;
+  // 2027：kDeployModeStatusSync（英雄部署模式）已从协议删除
   case robomaster::RoboMasterMessage::kBuff: {
     updateBuff(message.buff());
   } break;

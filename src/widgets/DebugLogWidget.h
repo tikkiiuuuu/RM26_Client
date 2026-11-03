@@ -144,9 +144,14 @@ private:
               QString("BattleMsg: %1")
                   .arg(QString::fromStdString(msg.battle_msg().content()));
         } else if (msg.has_global_unit_status()) {
-          content = QString("GlobalStatus: BaseHP=%1 OutpostHP=%2")
+          // 2027：前哨站由“己方/对方”改为地图固定位置的 R/B 前哨
+          content = QString("GlobalStatus: BaseHP=%1 R-OutpostHP=%2 B-OutpostHP=%3 "
+                            "CP=%4/%5")
                         .arg(msg.global_unit_status().base_health())
-                        .arg(msg.global_unit_status().outpost_health());
+                        .arg(msg.global_unit_status().outpost_r_health())
+                        .arg(msg.global_unit_status().outpost_b_health())
+                        .arg(msg.global_unit_status().total_cp_ally())
+                        .arg(msg.global_unit_status().total_cp_enemy());
         } else {
           content = "Other Message Type";
         }

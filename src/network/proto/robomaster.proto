@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: MIT
 /**
  * @file robomaster.proto
- * @brief RoboMaster 2026 通信协议定义
+ * @brief RoboMaster 2027 通信协议定义
  * @details 定义了用于网络通信的所有消息结构、枚举类型和顶层消息容器。
  * @author Clear
- * @date 2025-11-29
- * @copyright Copyright (c) 2025 Fudan University EGA Team (复旦大学星云 EGA 机器人战队).
+ * @date 2026-10-29
+ * @copyright Copyright (c) 2026 Fudan University EGA Team (复旦大学星云 EGA 机器人战队).
+ *
+ * 2027 关键变更（相对 2026 V2.0.0）：
+ * - 兵种：ID 1 由“英雄”改为“重装”（合并原英雄与工程），ID 2 变保留位
+ * - 前哨站：由“己方/对方”改为地图固定位置“R 前哨 / B 前哨”
+ * - 新增控制度字段与装甲加固区信息
+ * - 删除 HeroDeployMode / AirSupport 四条指令
+ * - 删除 0x0302 / 0x0306 / 0x0309 自定义控制器链路
  */
 
 syntax = "proto3";
@@ -27,13 +34,16 @@ enum Team {
 /**
  * @enum RobotType
  * @brief 机器人类型
+ * @details 2027 重排：ID 1 由英雄改为重装（原有英雄与工程合并），
+ *          ID 2 工程变为保留位，不再作为有效兵种。
  */
 enum RobotType {
   TYPE_UNKNOWN = 0;  // 未知类型
-  TYPE_HERO = 1;     // 英雄机器人
-  TYPE_ENGINEER = 2; // 工程机器人
+  TYPE_HEAVY = 1;    // 重装机器人（2027 合并原英雄 + 工程）
+  reserved 2;        // 2026 的 TYPE_ENGINEER，2027 起为保留位
+  reserved "TYPE_ENGINEER";
   TYPE_INFANTRY = 3; // 步兵机器人
-  TYPE_AERIAL = 4;   // 空中机器人
+  TYPE_AERIAL = 4;   // 空中系统（2027 起不再单独上报坐标/血量/发弹量）
   TYPE_SENTRY = 5;   // 哨兵机器人
   TYPE_DART = 6;     // 飞镖系统
   TYPE_RADAR = 7;    // 雷达站
@@ -267,20 +277,25 @@ message RobotRespawnStatus {
 
 /**
  * @message MapRobotData
- * @brief 0x0305 选手端接收机器人数据 (官方表1-37)
- * @details 包含敌方机器人在小地图上的坐标信息。
+ * @brief 0x0305 选手端接收机器人数据 (官方表 1-37)
+ * @details 2027：对方英雄改为重装；工程与空中坐标改为保留位，不再上报。
+ *          保留字段编号以保证线格式兼容，但语义必须按重装解释。
  */
 message MapRobotData {
-  uint32 hero_x = 1;
-  uint32 hero_y = 2;
-  uint32 engineer_x = 3;
-  uint32 engineer_y = 4;
+  uint32 heavy_x = 1;   // 2027: 对方重装 x（原 hero_x）
+  uint32 heavy_y = 2;   // 2027: 对方重装 y（原 hero_y）
+  reserved 3;            // 原 engineer_x，2027 保留位
+  reserved "engineer_x";
+  reserved 4;            // 原 engineer_y，2027 保留位
+  reserved "engineer_y";
   uint32 infantry_3_x = 5;
   uint32 infantry_3_y = 6;
   uint32 infantry_4_x = 7;
   uint32 infantry_4_y = 8;
-  uint32 infantry_5_x = 9;
-  uint32 infantry_5_y = 10;
+  reserved 9;            // 原 infantry_5_x，2027 保留位
+  reserved "infantry_5_x";
+  reserved 10;           // 原 infantry_5_y，2027 保留位
+  reserved "infantry_5_y";
   uint32 sentry_x = 11;
   uint32 sentry_y = 12;
 }
@@ -296,14 +311,16 @@ message CommonCommand {
 
 /**
  * @message GroundRobotPosition
- * @brief 0x020B 己方地面机器人位置数据 (官方表1-20)
- * @details 包含己方英雄、工程、步兵等地面单位在地图上的米制坐标。
+ * @brief 0x020B 己方地面机器人位置数据 (官方表 1-20)
+ * @details 2027：英雄改为重装；工程与空中坐标改为保留位。
  */
 message GroundRobotPosition {
-  float hero_x = 1;
-  float hero_y = 2;
-  float engineer_x = 3;
-  float engineer_y = 4;
+  float heavy_x = 1;   // 2027: 重装 x（原 hero_x）
+  float heavy_y = 2;   // 2027: 重装 y（原 hero_y）
+  reserved 3;           // 原 engineer_x，2027 保留位（ID 2 已并入重装）
+  reserved "engineer_x";
+  reserved 4;           // 原 engineer_y，2027 保留位
+  reserved "engineer_y";
   float infantry_3_x = 5;
   float infantry_3_y = 6;
   float infantry_4_x = 7;
@@ -327,6 +344,11 @@ message RefereeWarningData {
  *          官方自定义客户端 MQTT 直接传输下方定义的单独 protobuf 消息。
  */
 message RoboMasterMessage {
+  // 2027：字段 27/28 原为 DeployModeStatusSync / AirSupportCommand，两条指令已删除。
+  // oneof 内部不允许 reserved，因此在此统一保留编号，避免后续误复用旧线格式。
+  reserved 27, 28;
+  reserved "deploy_mode_status_sync", "air_support_command";
+
   oneof payload {
     RobotStatus robot_status = 1;   // 机器人状态
     GameInfo game_info = 2;         // 比赛信息
@@ -353,10 +375,9 @@ message RoboMasterMessage {
     PenaltyInfo penalty_info = 24;
     RefereeWarningData referee_warning = 25;
     TechCoreMotionStateSync tech_core_motion_state_sync = 26; // 科技核心运动状态同步
-    DeployModeStatusSync deploy_mode_status_sync = 27; // 英雄部署模式状态同步
-    AirSupportCommand air_support_command = 28; // 空中支援指令
     Buff buff = 29; // Buff 效果信息
     RobotPathPlanInfo robot_path_plan_info = 30; // 哨兵轨迹规划
+    RadarDecision radar_decision = 31; // 2027 新增：0x020E 雷达决策（含装甲加固区）
   }
 }
 
@@ -391,21 +412,36 @@ message GameStatus {
   optional uint32 end_reason = 10;
 }
 
+/**
+ * @message GlobalUnitStatus
+ * @brief 全局单位状态（自定义终端向）
+ * @details 2027 变更：
+ *          - 字段 3/8 的官方名称仍是 base_shield/enemy_base_shield，但语义
+ *            已从“护盾值”改为“阵地控制状态”。此处重命名以强制编译期暴露旧逻辑。
+ *          - 字段 4/5/9/10 由“己方/对方前哨站”改为地图固定位置的 R/B 前哨。
+ *          - 新增字段 15/16 累计控制度（2027 胜负第二优先级）。
+ *          兼容性：仅改字段名与语义，字段编号保持不变，线格式兼容。
+ */
 message GlobalUnitStatus {
   uint32 base_health = 1;
   uint32 base_status = 2;
-  uint32 base_shield = 3;
-  uint32 outpost_health = 4;
-  uint32 outpost_status = 5;
+  // 官方名称 base_shield；化简为阵地控制状态（0 完全控制 / 1 临时控制 / 2 未控制）
+  uint32 base_control_state = 3;
+  uint32 outpost_R_health = 4;   // R 前哨血量（地图固定位置，非“己方”）
+  uint32 outpost_R_status = 5;   // R 前哨阵地控制状态
   uint32 enemy_base_health = 6;
   uint32 enemy_base_status = 7;
-  uint32 enemy_base_shield = 8;
-  uint32 enemy_outpost_health = 9;
-  uint32 enemy_outpost_status = 10;
+  // 官方名称 enemy_base_shield；化简为对方基地阵地控制状态
+  uint32 enemy_base_control_state = 8;
+  uint32 outpost_B_health = 9;   // B 前哨血量（地图固定位置，非“对方”）
+  uint32 outpost_B_status = 10;  // B 前哨阵地控制状态
+  // 2027：去掉 ID 2（工程已合并入重装），该数组不再包含 2/102
   repeated uint32 robot_health = 11;
   repeated int32 robot_bullets = 12;
   uint32 total_damage_ally = 13;
   uint32 total_damage_enemy = 14;
+  uint32 total_CP_ally = 15;   // 2027 新增：己方累计控制度
+  uint32 total_CP_enemy = 16;  // 2027 新增：对方累计控制度
 }
 
 message GlobalLogisticsStatus {
@@ -416,6 +452,10 @@ message GlobalLogisticsStatus {
 }
 
 message GlobalSpecialMechanism {
+  // 2027：机制 ID 从 2 个扩展到 6 个
+  //  1 己方堡垒被对方激活计时 2 对方堡垒被己方激活计时
+  //  3 R 前哨阵地激活计时    4 B 前哨阵地激活计时
+  //  5 R 基地阵地激活计时    6 B 基地阵地激活计时
   repeated uint32 mechanism_id = 1;
   repeated int32 mechanism_time_sec = 2;
 }
@@ -441,7 +481,9 @@ message RobotDynamicStatus {
   uint32 current_health = 1;
   float current_heat = 2;
   float last_projectile_fire_rate = 3;
-  uint32 current_chassis_energy = 4;
+  // 2027：底盘能量体系取消，官方字段名 current_chassis_energy 保留但变为保留位
+  reserved 4;
+  reserved "current_chassis_energy";
   uint32 current_buffer_energy = 5;
   uint32 current_experience = 6;
   uint32 experience_for_upgrade = 7;
@@ -464,30 +506,50 @@ message KeyboardMouseControl {
 }
 
 message CustomControl {
+  // 2027：data 上限由 30 字节提升到 60 字节（对应串口 0x0311 由 30 → 60）。
+  // 较长的控制指令（如多目标自瞄点位列表）可直接放进一个包，无需再拆包。
   bytes data = 1;
 }
 
 message RadarMarkData {
-  uint32 mark_hero_progress = 1;
-  uint32 mark_engineer_progress = 2;
+  // 2027：原 mark_hero_progress / mark_engineer_progress 统一为重装与保留位
+  uint32 mark_heavy_progress = 1;
+  // 2027：原 ID 2 工程已合并入重装，此字段为保留位
+  reserved 2;
+  reserved "mark_engineer_progress";
   uint32 mark_standard_3_progress = 3;
   uint32 mark_standard_4_progress = 4;
   uint32 info = 5;
   bool energy_activatable = 6;
 }
 
+/**
+ * @message RadarDecision
+ * @brief 0x020E 雷达自主决策同步 (官方表 1-23)
+ * @details 2027 新增装甲加固机制：加固区弹丸伤害 ×0.5，其余区域 ×1.5。
+ *          加固区坐标系原点为对方装甲模块检测面左下角，单位 mm。
+ */
+message RadarDecision {
+  uint32 radar_info = 1;
+  uint32 radar_info_2 = 2;        // bit0 是否有生效加固区；bit1-3 剩余加固机会数
+  uint32 fortify_center_x = 3;    // 加固圆心 x（mm）
+  uint32 fortify_center_y = 4;    // 加固圆心 y（mm）
+  uint32 fortify_radius = 5;      // 加固半径（mm，0 为暂无情报）
+}
+
 message RobotModuleStatus {
   uint32 power_manager = 1;
   uint32 rfid = 2;
   uint32 light_strip = 3;
-  uint32 small_shooter = 4;
-  uint32 big_shooter = 5;
+  uint32 small_shooter = 4;   // 2027：17mm 测速模块状态（原 17mm 发射机构状态）
+  uint32 big_shooter = 5;     // 2027：42mm 测速模块状态（原 42mm 发射机构状态）
   uint32 uwb = 6;
   uint32 armor = 7;
   uint32 video_transmission = 8;
   uint32 capacitor = 9;
   uint32 main_controller = 10;
-  uint32 laser_detection_module = 11;
+  // 2027：原 laser_detection_module（激光检测模块）改为模块化 42mm 发射机构安装权限
+  uint32 modular_42mm = 11;
 }
 
 message RobotInjuryStat {
@@ -573,14 +635,6 @@ message RobotPerformanceSelectionSync {
   uint32 sentry_control = 3;
 }
 
-message HeroDeployModeEventCommand {
-  optional uint32 mode = 1;
-}
-
-message DeployModeStatusSync {
-  uint32 status = 1;
-}
-
 message RuneActivateCommand {
   uint32 activate = 1;
 }
@@ -605,16 +659,4 @@ message DartSelectTargetStatusSync {
 message SentryCtrlResult {
   uint32 command_id = 1;
   uint32 result_code = 2;
-}
-
-message AirSupportCommand {
-  optional uint32 command_id = 1;
-}
-
-message AirSupportStatusSync {
-  uint32 airsupport_status = 1;
-  uint32 left_time = 2;
-  uint32 cost_coins = 3;
-  uint32 is_being_targeted = 4;
-  uint32 shooter_status = 5;
 }
