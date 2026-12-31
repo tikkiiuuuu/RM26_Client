@@ -78,7 +78,7 @@ void ConfigManager::onFileChanged(const QString &path) {
   // 注意：某些编辑器可能会先删除再创建文件，导致 watcher 失效
   // 这里简单处理，如果文件存在则重新加载
   if (QFile::exists(path)) {
-    loadConfig(QFileInfo(path).fileName());
+    loadConfig(path);
   } else {
     // 如果文件被删除，可能需要重新添加监控（如果它再次出现）
     // 这里暂时不做复杂处理，只是尝试重新加载默认路径
@@ -216,6 +216,11 @@ bool parseBooleanLiteral(const QString &raw, bool fallback) {
 }
 
 } // namespace
+
+bool ConfigManager::isVideoReceiveEnabled() const {
+  return parseBooleanLiteral(qEnvironmentVariable("RM_VIDEO_RECEIVE_ENABLED"),
+                             true);
+}
 
 // --- 自定义控制器链路配置访问器 ---
 

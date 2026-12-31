@@ -333,22 +333,21 @@ private slots:
     QVERIFY(QMetaObject::invokeMethod(page, "sampleHeroCameraFps"));
     QCOMPARE(page->property("heroCameraFps").toReal(), 7.0);
 
-    QObject *camera =
-        page->findChild<QObject *>(QStringLiteral("tacticalAuxCamera"));
-    QVERIFY(camera);
-    QTRY_COMPARE(camera->property("liveFrameSource").toString(),
-                 gameData.heroFrameSource());
-    QCOMPARE(camera->property("liveFps").toReal(), 7.0);
-    QCOMPARE(camera->property("showGrid").toBool(), false);
+    // 2027：工业相机链路取消，右下角 tacticalAuxCamera 预览面板已停用
+    // （TacticalCommandPage.qml 中整段注释）。此处改为验证「属性与 FPS
+    // 采样逻辑仍完整保留」，以便将来恢复面板时无需改动其它代码。
+    // 注意：不能用 findChild 校验，面板不存在是当前预期状态。
+    QVERIFY(!page->findChild<QObject *>(
+        QStringLiteral("tacticalAuxCamera")));
 
+    // 大屏地图模式下不应再产生相机帧来源（数据侧行为不随面板增减而变）。
     mainWindow.setTacticalLargeMapMode(true);
     QTRY_COMPARE(page->property("heroCameraFrameSource").toString(), QString());
-    QTRY_COMPARE(camera->property("liveFrameSource").toString(), QString());
-    QTRY_VERIFY(!camera->property("visible").toBool());
     mainWindow.setTacticalLargeMapMode(false);
-    QTRY_COMPARE(camera->property("liveFrameSource").toString(),
+    QTRY_COMPARE(page->property("heroCameraFrameSource").toString(),
                  gameData.heroFrameSource());
-    QTRY_VERIFY(camera->property("visible").toBool());
+
+    // 恢复后 FPS 采样应重新从 0 起算。
     QVERIFY(QMetaObject::invokeMethod(page, "sampleHeroCameraFps"));
     QCOMPARE(page->property("heroCameraFps").toReal(), 0.0);
     for (int i = 0; i < 3; ++i) {
@@ -356,9 +355,6 @@ private slots:
     }
     QVERIFY(QMetaObject::invokeMethod(page, "sampleHeroCameraFps"));
     QCOMPARE(page->property("heroCameraFps").toReal(), 3.0);
-
-    QVERIFY(page->setProperty("heroCameraGridVisible", true));
-    QTRY_VERIFY(camera->property("showGrid").toBool());
   }
 };
 

@@ -62,6 +62,7 @@ public:
   QString getDefaultVideoPath() const;
   QString getVideoStreamUrl() const; // 图传视频流URL (udp://ip:port)
   QString getVideoResolution() const;
+  bool isVideoReceiveEnabled() const;
   bool getIndustrialCameraGridEnabled() const; // 工业相机校准网格（默认关闭）
 
   // --- 自定义控制器链路配置访问器 ---

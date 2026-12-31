@@ -15,12 +15,21 @@
 #include <QJsonDocument>
 
 QJsonObject ConfigLoader::load(const QString &path, QString *foundPath) {
+  QString configPath = path;
+  if (configPath == QStringLiteral("config.json")) {
+    const QString configuredPath =
+        qEnvironmentVariable("RM_CONFIG_PATH").trimmed();
+    if (!configuredPath.isEmpty()) {
+      configPath = configuredPath;
+    }
+  }
+
   // 尝试在多个位置查找配置文件
   QStringList searchPaths = {
-      path, QCoreApplication::applicationDirPath() + "/" + path,
+      configPath, QCoreApplication::applicationDirPath() + "/" + configPath,
       QCoreApplication::applicationDirPath() + "/../Resources/" +
-          path,    // macOS 应用包
-      "../" + path // 开发环境
+          configPath,       // macOS 应用包
+      "../" + configPath // 开发环境
   };
 
   QFile file;
@@ -40,7 +49,7 @@ QJsonObject ConfigLoader::load(const QString &path, QString *foundPath) {
   }
 
   if (!found) {
-    qWarning() << "未找到配置文件:" << path;
+    qWarning() << "未找到配置文件:" << configPath;
     return QJsonObject();
   }
 

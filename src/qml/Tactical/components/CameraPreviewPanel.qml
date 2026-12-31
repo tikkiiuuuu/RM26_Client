@@ -1,5 +1,21 @@
 import QtQuick 2.15
 
+/**
+ * CameraPreviewPanel —— 工业相机画面面板
+ *
+ * 2027 变更：赛事侧取消了工业相机链路（原 MQTT CustomByteBlock 的 H.264 分片，
+ * 由英雄/工程侧采集后上行）。数据不再到达后，本面板的 liveFrameSource 始终为空，
+ * 只会显示 WAIT 占位图。
+ *
+ * 当前使用情况：
+ *  - 右下角「工业相机预览」(tacticalAuxCamera)：已在 TacticalCommandPage.qml 中
+ *    整段注释停用。
+ *  - 中央「工业相机主画面」(tacticalCenterCamera)：仅在 video_primary 布局
+ *    （Ctrl+Y 切换）下可见，目前保留以避免布局切换报错，但同样拿不到真实帧。
+ *
+ * 本组件自身不做修改，保留完整能力：若将来恢复工业相机链路，或改为复用主图传
+ * 帧（heroCameraFrameSource 改为指向其它来源），只需在调用处取消注释即可。
+ */
 HudPanel {
     id: root
 

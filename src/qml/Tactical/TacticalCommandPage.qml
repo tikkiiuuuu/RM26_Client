@@ -289,6 +289,17 @@ Rectangle {
             pageRoot: root
         }
 
+        // ───────────────────────────────────────────────────────────────
+        // 中央「工业相机主画面」：仅 video_primary 布局（Ctrl+Y 切换）使用。
+        //
+        // ⚠ 2027 工业相机链路取消后，本面板同样拿不到真实帧，会长期停在
+        //   WAIT 占位。它与右下角 tacticalAuxCamera 是同一数据源
+        //   （heroCameraFrameSource），因此同样已失效。
+        //
+        // 本次仅按要求停用右下角预览，此处保留以便 Ctrl+Y 布局切换不报错。
+        // 若确认 video_primary 布局不再使用，可整段注释，并把
+        // videoLayout.center 还给 TacticalRadarMap（见下方 tacticalAuxMap）。
+        // ───────────────────────────────────────────────────────────────
         CameraPreviewPanel {
             objectName: "tacticalCenterCamera"
             x: root.layoutRect("center").x
@@ -323,21 +334,35 @@ Rectangle {
             decision: root.dataSource.mainDecision || mockData.mainDecision
         }
 
-        CameraPreviewPanel {
-            objectName: "tacticalAuxCamera"
-            x: root.layoutRect("aux").x
-            y: root.layoutRect("aux").y
-            width: root.layoutRect("aux").w
-            height: root.layoutRect("aux").h
-            visible: !root.videoPrimary && !root.largeMapMode
-            showRealVideo: !root.videoPrimary && !root.largeMapMode
-            showGrid: root.heroCameraGridVisible
-            liveFrameSource: root.heroCameraFrameSource
-            liveFps: root.hasHeroCameraFrame ? root.heroCameraFps : -1
-            status: root.dataSource.cameraPreviewData || mockData.cameraPreviewData
-            gameActive: root.gameDataContext
-                && root.gameDataContext.gamePhase !== "未开始"
-        }
+        // ───────────────────────────────────────────────────────────────
+        // 2027：工业相机链路已取消，右下角「工业相机预览」面板停用。
+        //
+        // 原实现：该面板与中央 CameraPreviewPanel 共用 heroCameraFrameSource，
+        //         数据来源是 MQTT CustomByteBlock 的 H.264 分片（英雄工业相机）。
+        // 2027 起：赛事侧不再提供该链路，面板常驻 WAIT 占位，无实际价值。
+        //
+        // 恢复方式：取消下方注释即可；heroCameraFrameSource / heroCameraFps /
+        //          heroCameraGridVisible 等属性与 FPS 采样逻辑仍完整保留，
+        //          因此重新启用时无需改动其它代码。
+        //
+        // 注意：注释后 map_primary 模式下 aux 区域为空。如需填补，可把
+        //       BattleAnalysisPanel 的宽度扩展到 analysis + aux 合并区域。
+        // ───────────────────────────────────────────────────────────────
+        // CameraPreviewPanel {
+        //     objectName: "tacticalAuxCamera"
+        //     x: root.layoutRect("aux").x
+        //     y: root.layoutRect("aux").y
+        //     width: root.layoutRect("aux").w
+        //     height: root.layoutRect("aux").h
+        //     visible: !root.videoPrimary && !root.largeMapMode
+        //     showRealVideo: !root.videoPrimary && !root.largeMapMode
+        //     showGrid: root.heroCameraGridVisible
+        //     liveFrameSource: root.heroCameraFrameSource
+        //     liveFps: root.hasHeroCameraFrame ? root.heroCameraFps : -1
+        //     status: root.dataSource.cameraPreviewData || mockData.cameraPreviewData
+        //     gameActive: root.gameDataContext
+        //         && root.gameDataContext.gamePhase !== "未开始"
+        // }
 
         TacticalRadarMap {
             objectName: "tacticalAuxMap"

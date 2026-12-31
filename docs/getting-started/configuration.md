@@ -1,6 +1,7 @@
 # 配置说明
 
-客户端从根目录的 `config.json` 读取本地运行参数；公开仓库只提供脱敏的
+客户端默认从根目录的 `config.json` 读取本地运行参数；可用 `RM_CONFIG_PATH` 为每个进程指定不同
+配置文件。公开仓库只提供脱敏的
 `config.example.json`。第一次构建前先复制一份，再按自己的本机环境修改。赛事地址、机器人
 身份、账号、密钥、本地绝对路径和比赛记录都不应进入提交。
 
@@ -65,14 +66,15 @@ export RM_CONTROLLER_BAUD=115200
 
 ## 客户端会到哪里找配置
 
-`ConfigManager` 默认请求 `config.json`，`ConfigLoader` 依次检查：
+未设置 `RM_CONFIG_PATH` 时，`ConfigManager` 请求 `config.json`，`ConfigLoader` 依次检查：
 
 1. 当前工作目录下的 `config.json`；
 2. 可执行文件所在目录；
 3. macOS 应用包的 `Contents/Resources`；
 4. 当前工作目录的上一级目录。
 
-日志中的“找到配置文件”会给出最终路径。客户端会监视已加载文件并尝试重新读取，但 MQTT、UDP
+设置 `RM_CONFIG_PATH` 后，客户端优先从该路径加载配置；建议使用绝对路径。日志中的“找到配置文件”
+会给出最终路径。客户端会监视已加载文件并尝试重新读取，但 MQTT、UDP
 和视频服务不会因为每个字段变化而完整重建连接；修改通信参数后请重启客户端，避免新旧连接
 混用。
 
@@ -92,6 +94,7 @@ export RM_CONTROLLER_BAUD=115200
 
 | 环境变量 | 覆盖字段 | 公开示例值 |
 | --- | --- | --- |
+| `RM_CONFIG_PATH` | 当前进程使用的配置文件 | 未设置，读取 `config.json` |
 | `RM_SERVER_IP` | `network.server_ip` | `127.0.0.1` |
 | `RM_SERVER_PORT` | `network.server_port` | `3333` |
 | `RM_CLIENT_PORT` | `network.client_port` | `3333` |
@@ -100,6 +103,7 @@ export RM_CONTROLLER_BAUD=115200
 | `RM_MQTT_PORT` | `network.mqtt_port` | `3333` |
 | `RM_CLIENT_ROBOT_ID` | `network.client_robot_id` | `1` |
 | `RM_VIDEO_STREAM_URL` | `video.stream_url` | `udp://0.0.0.0:3334` |
+| `RM_VIDEO_RECEIVE_ENABLED` | 是否启动主图传接收 | 未设置，默认开启 |
 | `RM_HERO_CAMERA_GRID` | `video.industrial_camera_grid` | 未设置，读取 JSON 中的 `false` |
 | `RM_CONTROLLER_LINK` | `controller.enabled` | 未设置，读取 JSON 中的 `false` |
 | `RM_CONTROLLER_SERIAL_ENABLE` | `controller.serial` | 未设置，读取 JSON 中的 `true` |
@@ -107,6 +111,30 @@ export RM_CONTROLLER_BAUD=115200
 | `RM_CONTROLLER_BAUD` | `controller.baud_rate` | 未设置，读取 JSON 中的 `115200` |
 | `RM_CONTROLLER_LINK_PORT` | `controller.listen_port` | 未设置，读取 JSON 中的 `3340` |
 | `RM_CONTROLLER_FORWARD` | `controller.forward_to_robot` | 未设置，读取 JSON 中的 `true` |
+
+单机开发时，可在两个终端分别运行客户端并指定不同配置文件。下面假定两个本地 JSON profile 已分别
+配置红方空中系统和红方步兵 4 号；每个进程使用不同的机器人 ID 与日志路径：
+
+```bash
+RM_CONFIG_PATH="$PWD/config.commander.json" \
+RM_CLIENT_ROBOT_ID=6 \
+RM_VIDEO_RECEIVE_ENABLED=0 \
+RM_RUNTIME_LOG_PATH="$PWD/tmp/log/commander.log" \
+./build/release/RoboMasterClient2025
+```
+
+在另一个终端启动步兵 4 号：
+
+```bash
+RM_CONFIG_PATH="$PWD/config.infantry4.json" \
+RM_CLIENT_ROBOT_ID=4 \
+RM_VIDEO_RECEIVE_ENABLED=1 \
+RM_RUNTIME_LOG_PATH="$PWD/tmp/log/infantry4.log" \
+./build/release/RoboMasterClient2025
+```
+
+`config.commander.json` 和 `config.infantry4.json` 属于本机 profile，不应提交。该方式只隔离进程配置和
+机器人身份，不代表指挥手空中/飞镖双系统操作或客户端间指挥信号已经实现。
 
 `RM_CLIENT_ROBOT_ID` 与 JSON 字段使用相同范围：红方 `1`–`7`、蓝方 `101`–`107`。其他值会被忽略，
 客户端回到本地配置或安全默认身份，避免界面标签与 MQTT client ID 静默错位。

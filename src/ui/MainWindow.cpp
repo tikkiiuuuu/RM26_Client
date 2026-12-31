@@ -1429,8 +1429,15 @@ void MainWindow::finishServicesStartup(bool mqttModeEnabled) {
   }
 
   // 视频流启动
-  QString videoStreamUrl = ConfigManager::instance().getVideoStreamUrl();
-  m_videoBackground->playUrl(videoStreamUrl);
+  if (ConfigManager::instance().isVideoReceiveEnabled()) {
+    const QString videoStreamUrl =
+        ConfigManager::instance().getVideoStreamUrl();
+    m_videoBackground->playUrl(videoStreamUrl);
+  } else {
+    m_videoBackground->stopVideo();
+    m_videoBackground->hide();
+    qInfo() << "MainWindow: primary video receive disabled by profile";
+  }
 
   // 自定义控制器链路启动 (RS232-USB 虚拟串口，0x0302)
   startCustomControllerLink();
@@ -3388,7 +3395,8 @@ void MainWindow::checkDartHitViewSwitch() {
     // 恢复图传（若之前切换了工业相机）
     if (m_dartHitHeroDeployCamActive) {
       m_dartHitHeroDeployCamActive = false;
-      if (m_videoBackground)
+      if (m_videoBackground &&
+          ConfigManager::instance().isVideoReceiveEnabled())
         m_videoBackground->show();
     }
     applyTacticalMode(true);
@@ -3416,7 +3424,8 @@ void MainWindow::checkDartHitViewSwitch() {
     // 恢复图传（若之前切换了工业相机）
     if (m_dartHitHeroDeployCamActive) {
       m_dartHitHeroDeployCamActive = false;
-      if (m_videoBackground)
+      if (m_videoBackground &&
+          ConfigManager::instance().isVideoReceiveEnabled())
         m_videoBackground->show();
     }
     applyTacticalMode(true);
@@ -3649,6 +3658,11 @@ void MainWindow::onVideoSourceChanged(const QString &url, bool isPlaying) {
   }
 
   if (m_videoBackground) {
+    if (!ConfigManager::instance().isVideoReceiveEnabled()) {
+      m_videoBackground->stopVideo();
+      m_videoBackground->hide();
+      return;
+    }
     if (isPlaying) {
       m_videoBackground->playUrl(url);
     } else {
@@ -3660,6 +3674,11 @@ void MainWindow::onVideoSourceChanged(const QString &url, bool isPlaying) {
 // 图传设置切换
 void MainWindow::onVideoSourceTypeChanged(const QString &vtType) {
   if (!m_videoBackground) {
+    return;
+  }
+  if (!ConfigManager::instance().isVideoReceiveEnabled()) {
+    m_videoBackground->stopVideo();
+    m_videoBackground->hide();
     return;
   }
 
@@ -4393,7 +4412,8 @@ void MainWindow::applyTacticalMode(bool enabled) {
   if (enabled && m_dartHitViewPending) {
     if (m_dartHitHeroDeployCamActive) {
       m_dartHitHeroDeployCamActive = false;
-      if (m_videoBackground)
+      if (m_videoBackground &&
+          ConfigManager::instance().isVideoReceiveEnabled())
         m_videoBackground->show();
     }
     m_dartHitViewPending = false;
